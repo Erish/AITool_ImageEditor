@@ -90,8 +90,6 @@ public sealed partial class MainWindow
 
     private async Task NewDocumentAsync()
     {
-        if (!await ConfirmDiscardIfDirtyAsync()) return;
-
         var widthBox = new NumberBox { Header = "幅 (px)", Value = 1280, Minimum = 1, Maximum = 20000 };
         var heightBox = new NumberBox { Header = "高さ (px)", Value = 720, Minimum = 1, Maximum = 20000 };
         var backgroundBox = new ComboBox { Header = "背景" };
@@ -369,14 +367,32 @@ public sealed partial class MainWindow
 
     // ---------- file operations ----------
 
+    /// <summary>
+    /// Opens a document in a new tab (reusing the untouched initial blank tab
+    /// for the first document) and makes it active.
+    /// </summary>
     private void ReplaceDocument(Document doc, string? filePath)
     {
-        _doc = doc;
-        _filePath = filePath;
-        _dirty = false;
-        _history.Clear();
+        if (_tabs.Count == 1 && _activeTab.IsInitialBlank && !_activeTab.Dirty)
+        {
+            _activeTab.IsInitialBlank = false;
+            _doc = doc;
+            _filePath = filePath;
+            _dirty = false;
+            _history.Clear();
+            _bitmap = null;
+            RefreshAll();
+            RefreshTabStrip();
+            FitZoom();
+            return;
+        }
+
+        var tab = new EditorTab(doc, filePath);
+        _tabs.Add(tab);
+        _activeTab = tab;
         _bitmap = null;
         RefreshAll();
+        RefreshTabStrip();
         FitZoom();
     }
 
@@ -384,7 +400,6 @@ public sealed partial class MainWindow
 
     private async Task OpenAsync()
     {
-        if (!await ConfirmDiscardIfDirtyAsync()) return;
         var picker = new FileOpenPicker
         {
             SuggestedStartLocation = PickerLocationId.PicturesLibrary,
@@ -394,21 +409,28 @@ public sealed partial class MainWindow
             picker.FileTypeFilter.Add(ext);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WindowHandle);
 
-        var file = await picker.PickSingleFileAsync();
-        if (file is null) return;
-        try
+        // Multiple files can be selected; each opens in its own tab.
+        var files = await picker.PickMultipleFilesAsync();
+        if (files is null || files.Count == 0) return;
+        var errors = new List<string>();
+        foreach (var file in files)
         {
-            var doc = file.FileType.Equals(ProjectFile.Extension, StringComparison.OrdinalIgnoreCase)
-                ? await ImageFileIo.OpenProjectAsync(file)
-                : file.FileType.Equals(PsdFile.Extension, StringComparison.OrdinalIgnoreCase)
-                    ? await ImageFileIo.OpenPsdAsync(file)
-                    : await ImageFileIo.OpenImageAsync(file);
-            ReplaceDocument(doc, file.Path);
+            try
+            {
+                var doc = file.FileType.Equals(ProjectFile.Extension, StringComparison.OrdinalIgnoreCase)
+                    ? await ImageFileIo.OpenProjectAsync(file)
+                    : file.FileType.Equals(PsdFile.Extension, StringComparison.OrdinalIgnoreCase)
+                        ? await ImageFileIo.OpenPsdAsync(file)
+                        : await ImageFileIo.OpenImageAsync(file);
+                ReplaceDocument(doc, file.Path);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{file.Name}: {ex.Message}");
+            }
         }
-        catch (Exception ex)
-        {
-            await ShowMessageAsync($"開けませんでした。\n{ex.Message}");
-        }
+        if (errors.Count > 0)
+            await ShowMessageAsync($"開けなかったファイルがあります。\n{string.Join("\n", errors)}");
     }
 
     private async Task<bool> SaveAsync()
@@ -425,6 +447,7 @@ public sealed partial class MainWindow
                 await ImageFileIo.ExportAsync(_doc, file);
             _dirty = false;
             UpdateTitle();
+            RefreshTabStrip();
             return true;
         }
         catch (Exception ex)
@@ -460,6 +483,7 @@ public sealed partial class MainWindow
             _filePath = file.Path;
             _dirty = false;
             UpdateTitle();
+            RefreshTabStrip();
             return true;
         }
         catch (Exception ex)

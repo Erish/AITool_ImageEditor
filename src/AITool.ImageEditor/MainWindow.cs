@@ -24,10 +24,51 @@ public sealed partial class MainWindow : Window
         Line, Rectangle, Ellipse, Text, Hand,
     }
 
-    private Document _doc = Document.CreateBlank(1280, 720, Rgba.White);
-    private readonly History _history = new();
-    private string? _filePath;
-    private bool _dirty;
+    /// <summary>Per-tab document state; each tab keeps its own history and zoom.</summary>
+    private sealed class EditorTab
+    {
+        public EditorTab(Document doc, string? filePath)
+        {
+            Doc = doc;
+            FilePath = filePath;
+        }
+
+        public Document Doc;
+        public readonly History History = new();
+        public string? FilePath;
+        public bool Dirty;
+        public double Zoom = 1.0;
+        /// <summary>True for the untouched initial blank tab, reused by the first open/new.</summary>
+        public bool IsInitialBlank;
+        public string DisplayName =>
+            (FilePath is null ? "無題" : System.IO.Path.GetFileName(FilePath)) + (Dirty ? " *" : "");
+    }
+
+    private readonly List<EditorTab> _tabs = new();
+    private EditorTab _activeTab;
+
+    // Active-tab state, accessed through these so the rest of the code is tab-agnostic.
+    private Document _doc
+    {
+        get => _activeTab.Doc;
+        set => _activeTab.Doc = value;
+    }
+    private History _history => _activeTab.History;
+    private string? _filePath
+    {
+        get => _activeTab.FilePath;
+        set => _activeTab.FilePath = value;
+    }
+    private bool _dirty
+    {
+        get => _activeTab.Dirty;
+        set => _activeTab.Dirty = value;
+    }
+    private double _zoom
+    {
+        get => _activeTab.Zoom;
+        set => _activeTab.Zoom = value;
+    }
 
     private Tool _tool = Tool.Brush;
     private Color _fg = Colors.Black;
@@ -37,7 +78,6 @@ public sealed partial class MainWindow : Window
     private double _hardness = 0.8;
     private int _tolerance = 32;
     private bool _shapeFill;
-    private double _zoom = 1.0;
 
     private Grid _root = null!;
     private ScrollViewer _scroller = null!;
@@ -65,6 +105,7 @@ public sealed partial class MainWindow : Window
     private Shape? _previewShape;
 
     private readonly Dictionary<Tool, Button> _toolButtons = new();
+    private StackPanel _tabStrip = null!;
     private TextBlock _toolNameText = null!;
     private TextBlock _statusText = null!;
     private TextBlock _zoomText = null!;
@@ -81,6 +122,11 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        _activeTab = new EditorTab(Document.CreateBlank(1280, 720, Rgba.White), null)
+        {
+            IsInitialBlank = true,
+        };
+        _tabs.Add(_activeTab);
         Title = "AITool ImageEditor";
         SystemBackdrop = new MicaBackdrop();
         AppWindow.Resize(new SizeInt32(1440, 900));
@@ -103,6 +149,7 @@ public sealed partial class MainWindow : Window
         };
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.KeyDown += OnKeyDown;
@@ -116,11 +163,15 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(optionsBar, 1);
         _root.Children.Add(optionsBar);
 
+        var tabBar = BuildTabBar();
+        Grid.SetRow(tabBar, 2);
+        _root.Children.Add(tabBar);
+
         var main = new Grid();
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
-        Grid.SetRow(main, 2);
+        Grid.SetRow(main, 3);
         _root.Children.Add(main);
 
         var toolbar = BuildToolbar();
@@ -163,7 +214,7 @@ public sealed partial class MainWindow : Window
         main.Children.Add(rightPanel);
 
         _statusText = new TextBlock { Margin = new Thickness(8, 4, 8, 4), FontSize = 12 };
-        Grid.SetRow(_statusText, 3);
+        Grid.SetRow(_statusText, 4);
         _root.Children.Add(_statusText);
 
         // Off-screen host used to render text-tool glyphs to pixels.
@@ -174,10 +225,156 @@ public sealed partial class MainWindow : Window
             Margin = new Thickness(-10000, 0, 0, 0),
             IsHitTestVisible = false,
         };
-        Grid.SetRowSpan(_hiddenHost, 4);
+        Grid.SetRowSpan(_hiddenHost, 5);
         _root.Children.Add(_hiddenHost);
 
         Content = _root;
+    }
+
+    // ---------- document tabs ----------
+
+    private Border BuildTabBar()
+    {
+        _tabStrip = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            Padding = new Thickness(4, 4, 4, 0),
+        };
+        RefreshTabStrip();
+        return new Border
+        {
+            Child = new ScrollViewer
+            {
+                Content = _tabStrip,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            },
+            Background = new SolidColorBrush(Color.FromArgb(255, 37, 37, 37)),
+        };
+    }
+
+    private void RefreshTabStrip()
+    {
+        if (_tabStrip is null) return;
+        _tabStrip.Children.Clear();
+        foreach (var tab in _tabs)
+        {
+            var captured = tab;
+            var isActive = tab == _activeTab;
+
+            var name = new TextBlock
+            {
+                Text = tab.DisplayName,
+                FontSize = 12,
+                MaxWidth = 180,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var close = new Button
+            {
+                Content = "×",
+                FontSize = 12,
+                Padding = new Thickness(4, 0, 4, 2),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            ToolTipService.SetToolTip(close, "タブを閉じる (Ctrl+W)");
+            close.Click += (_, _) => _ = CloseTabAsync(captured);
+
+            var content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Padding = new Thickness(10, 5, 4, 5),
+            };
+            content.Children.Add(name);
+            content.Children.Add(close);
+
+            var border = new Border
+            {
+                Child = content,
+                CornerRadius = new CornerRadius(6, 6, 0, 0),
+                Background = isActive
+                    ? new SolidColorBrush(Color.FromArgb(255, 62, 62, 62))
+                    : new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+            };
+            ToolTipService.SetToolTip(border, tab.FilePath ?? "無題のドキュメント");
+            border.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(border).Properties.IsMiddleButtonPressed)
+                    _ = CloseTabAsync(captured);
+                else
+                    SelectTab(captured);
+            };
+            _tabStrip.Children.Add(border);
+        }
+
+        var add = new Button
+        {
+            Content = "＋",
+            FontSize = 13,
+            Padding = new Thickness(8, 2, 8, 4),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(add, "新規ドキュメント (Ctrl+N)");
+        add.Click += (_, _) => _ = NewDocumentAsync();
+        _tabStrip.Children.Add(add);
+    }
+
+    private void SelectTab(EditorTab tab)
+    {
+        if (tab == _activeTab)
+        {
+            RefreshTabStrip();
+            return;
+        }
+        _activeTab = tab;
+        _bitmap = null;
+        ClearPreview();
+        RefreshAll();
+        RefreshTabStrip();
+        _root.Focus(FocusState.Programmatic);
+    }
+
+    private void SwitchTab(int direction)
+    {
+        if (_tabs.Count < 2) return;
+        var index = _tabs.IndexOf(_activeTab);
+        var next = (index + direction + _tabs.Count) % _tabs.Count;
+        SelectTab(_tabs[next]);
+    }
+
+    private async Task CloseTabAsync(EditorTab tab)
+    {
+        if (tab != _activeTab) SelectTab(tab);
+        if (!await ConfirmDiscardIfDirtyAsync()) return;
+
+        var index = _tabs.IndexOf(tab);
+        _tabs.Remove(tab);
+        if (_tabs.Count == 0)
+        {
+            var blank = new EditorTab(Document.CreateBlank(1280, 720, Rgba.White), null)
+            {
+                IsInitialBlank = true,
+            };
+            _tabs.Add(blank);
+            _activeTab = blank;
+            _bitmap = null;
+            RefreshAll();
+            FitZoom();
+        }
+        else
+        {
+            _activeTab = _tabs[Math.Min(index, _tabs.Count - 1)];
+            _bitmap = null;
+            RefreshAll();
+        }
+        RefreshTabStrip();
+        _root.Focus(FocusState.Programmatic);
     }
 
     private MenuBar BuildMenuBar()
@@ -199,6 +396,7 @@ public sealed partial class MainWindow : Window
         file.Items.Add(Item("プロジェクトとして保存… (.aiep / .psd)", () => _ = SaveProjectAsAsync()));
         file.Items.Add(Item("画像として書き出し… (PNG/JPEG/BMP)", () => _ = ExportAsync()));
         file.Items.Add(new MenuFlyoutSeparator());
+        file.Items.Add(Item("タブを閉じる (Ctrl+W)", () => _ = CloseTabAsync(_activeTab)));
         file.Items.Add(Item("終了", () => Close()));
         bar.Items.Add(file);
 
@@ -620,7 +818,11 @@ public sealed partial class MainWindow : Window
 
     private void MarkDirty()
     {
-        _dirty = true;
+        if (!_dirty)
+        {
+            _dirty = true;
+            RefreshTabStrip();
+        }
         UpdateTitle();
     }
 
@@ -804,6 +1006,9 @@ public sealed partial class MainWindow : Window
                 case VirtualKey.S: _ = SaveAsync(); e.Handled = true; return;
                 case VirtualKey.O: _ = OpenAsync(); e.Handled = true; return;
                 case VirtualKey.N: _ = NewDocumentAsync(); e.Handled = true; return;
+                case VirtualKey.T: _ = NewDocumentAsync(); e.Handled = true; return;
+                case VirtualKey.W: _ = CloseTabAsync(_activeTab); e.Handled = true; return;
+                case VirtualKey.Tab: SwitchTab(shift ? -1 : 1); e.Handled = true; return;
                 case VirtualKey.D: _doc.Selection = null; RefreshCanvas(); e.Handled = true; return;
             }
             return;
