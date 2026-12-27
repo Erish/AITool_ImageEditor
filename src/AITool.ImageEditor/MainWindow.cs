@@ -106,6 +106,7 @@ public sealed partial class MainWindow : Window
     private Shape? _previewShape;
 
     private readonly Dictionary<Tool, Button> _toolButtons = new();
+    private readonly Dictionary<Tool, List<Shape>> _toolIconShapes = new();
     private StackPanel _tabStrip = null!;
     private readonly List<Border> _cardBorders = new();
     private TextBlock _toolNameText = null!;
@@ -155,7 +156,6 @@ public sealed partial class MainWindow : Window
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.KeyDown += OnKeyDown;
@@ -167,23 +167,19 @@ public sealed partial class MainWindow : Window
         _root.Children.Add(titleBar);
         SetTitleBar(titleBar);
 
-        var menuBar = BuildMenuBar();
-        Grid.SetRow(menuBar, 1);
-        _root.Children.Add(menuBar);
-
         var optionsBar = BuildOptionsBar();
-        Grid.SetRow(optionsBar, 2);
+        Grid.SetRow(optionsBar, 1);
         _root.Children.Add(optionsBar);
 
         var tabBar = BuildTabBar();
-        Grid.SetRow(tabBar, 3);
+        Grid.SetRow(tabBar, 2);
         _root.Children.Add(tabBar);
 
         var main = new Grid();
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
-        Grid.SetRow(main, 4);
+        Grid.SetRow(main, 3);
         _root.Children.Add(main);
 
         var toolbar = BuildToolbar();
@@ -232,7 +228,7 @@ public sealed partial class MainWindow : Window
             FontFamily = new FontFamily("Consolas"),
             Foreground = Theme.SecondaryText(_root),
         };
-        Grid.SetRow(_statusText, 5);
+        Grid.SetRow(_statusText, 4);
         _root.Children.Add(_statusText);
 
         // Off-screen host used to render text-tool glyphs to pixels.
@@ -243,7 +239,7 @@ public sealed partial class MainWindow : Window
             Margin = new Thickness(-10000, 0, 0, 0),
             IsHitTestVisible = false,
         };
-        Grid.SetRowSpan(_hiddenHost, 6);
+        Grid.SetRowSpan(_hiddenHost, 5);
         _root.Children.Add(_hiddenHost);
 
         Content = _root;
@@ -279,6 +275,10 @@ public sealed partial class MainWindow : Window
             Foreground = Theme.SecondaryText(_root),
             VerticalAlignment = VerticalAlignment.Center,
         });
+        var menuBar = BuildMenuBar();
+        menuBar.VerticalAlignment = VerticalAlignment.Center;
+        menuBar.Margin = new Thickness(12, 0, 0, 0);
+        panel.Children.Add(menuBar);
         return new Grid { Children = { panel } };
     }
 
@@ -656,12 +656,20 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { Spacing = 4, Padding = new Thickness(8) };
         foreach (var (tool, label, tip) in tools)
         {
+            var content = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
+            content.Children.Add(MakeToolIcon(tool));
+            content.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 10,
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
             var button = new Button
             {
-                Content = new TextBlock { Text = label, FontSize = 11 },
+                Content = content,
                 Width = 56,
-                Height = 44,
-                Padding = new Thickness(0),
+                Height = 54,
+                Padding = new Thickness(0, 4, 0, 4),
                 CornerRadius = new CornerRadius(6),
                 Background = new SolidColorBrush(Colors.Transparent),
                 BorderThickness = new Thickness(0),
@@ -681,27 +689,137 @@ public sealed partial class MainWindow : Window
         }, new Thickness(8, 0, 0, 8));
     }
 
+    /// <summary>Vector line icon for a tool, drawn on a 22x22 canvas.</summary>
+    private Canvas MakeToolIcon(Tool tool)
+    {
+        var canvas = new Canvas
+        {
+            Width = 22,
+            Height = 22,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            IsHitTestVisible = false,
+        };
+        var shapes = new List<Shape>();
+        _toolIconShapes[tool] = shapes;
+
+        Shape Add(Shape shape, bool fill = false)
+        {
+            shape.StrokeThickness = 1.6;
+            shape.StrokeLineJoin = PenLineJoin.Round;
+            shape.StrokeStartLineCap = PenLineCap.Round;
+            shape.StrokeEndLineCap = PenLineCap.Round;
+            if (fill) shape.Tag = "fill";
+            shapes.Add(shape);
+            canvas.Children.Add(shape);
+            return shape;
+        }
+        void Line(double x1, double y1, double x2, double y2) =>
+            Add(new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2 });
+        void Poly(bool closed, params (double X, double Y)[] points)
+        {
+            var collection = new PointCollection();
+            foreach (var (x, y) in points) collection.Add(new Point(x, y));
+            Add(closed
+                ? new Polygon { Points = collection }
+                : new Polyline { Points = collection });
+        }
+        void Rect(double x, double y, double w, double h, bool dashed = false)
+        {
+            var rect = new Rectangle { Width = w, Height = h };
+            if (dashed) rect.StrokeDashArray = new DoubleCollection { 3, 2 };
+            Canvas.SetLeft(rect, x);
+            Canvas.SetTop(rect, y);
+            Add(rect);
+        }
+        void EllipseAt(double x, double y, double w, double h, bool fill = false)
+        {
+            var ellipse = new Ellipse { Width = w, Height = h };
+            Canvas.SetLeft(ellipse, x);
+            Canvas.SetTop(ellipse, y);
+            Add(ellipse, fill);
+        }
+
+        switch (tool)
+        {
+            case Tool.Move:
+                Line(11, 2, 11, 20); Line(2, 11, 20, 11);
+                Poly(false, (7, 6), (11, 2), (15, 6));
+                Poly(false, (7, 16), (11, 20), (15, 16));
+                Poly(false, (6, 7), (2, 11), (6, 15));
+                Poly(false, (16, 7), (20, 11), (16, 15));
+                break;
+            case Tool.Select:
+                Rect(3, 5, 16, 12, dashed: true);
+                break;
+            case Tool.Brush:
+                Line(19, 3, 12, 10);
+                Poly(true, (10, 11), (13, 14), (9, 19), (5, 20), (6, 15));
+                break;
+            case Tool.Pencil:
+                Poly(true, (4, 18), (5, 13), (15, 3), (19, 7), (9, 17));
+                Line(5, 13, 9, 17);
+                break;
+            case Tool.Eraser:
+                Poly(true, (5, 17), (13, 5), (19, 9), (14, 17));
+                Line(3, 20, 19, 20);
+                break;
+            case Tool.Fill:
+                Poly(true, (5, 9), (17, 9), (15, 19), (7, 19));
+                Poly(false, (7, 9), (11, 3), (15, 9));
+                EllipseAt(17.5, 14, 3.5, 4.5, fill: true);
+                break;
+            case Tool.Eyedropper:
+                Poly(true, (13, 4), (18, 9), (9, 18), (6, 15));
+                Line(15, 3, 19, 7);
+                Line(7, 16, 4, 20);
+                break;
+            case Tool.Line:
+                Line(5, 17, 17, 5);
+                EllipseAt(2.5, 15.5, 4, 4, fill: true);
+                EllipseAt(15.5, 2.5, 4, 4, fill: true);
+                break;
+            case Tool.Rectangle:
+                Rect(3, 6, 16, 11);
+                break;
+            case Tool.Ellipse:
+                EllipseAt(3, 5, 16, 12);
+                break;
+            case Tool.Text:
+                Line(4, 5, 18, 5);
+                Line(4, 5, 4, 8); Line(18, 5, 18, 8);
+                Line(11, 5, 11, 18);
+                Line(8, 18, 14, 18);
+                break;
+            case Tool.Hand:
+                Poly(true, (7, 20), (7, 11), (9, 11), (9, 6), (11, 6), (11, 10),
+                    (12, 5), (14, 5), (14, 10), (15, 7), (17, 7), (17, 13),
+                    (19, 11), (20, 13), (17, 20));
+                break;
+        }
+        return canvas;
+    }
+
     private Border BuildRightPanel()
     {
         var outer = new StackPanel { Spacing = 8, Padding = new Thickness(8, 0, 8, 8) };
         var panel = new StackPanel { Spacing = 10, Padding = new Thickness(12) };
 
         panel.Children.Add(Header("\uE790", "カラー"));
-        var colorArea = new Grid { Height = 64 };
-        _bgSwatch = Swatch(_bg, 36, 36, foreground: false);
+        var colorArea = new Grid { Height = 72 };
+        _bgSwatch = Swatch(_bg, 44, 44, foreground: false);
         _bgSwatch.HorizontalAlignment = HorizontalAlignment.Left;
-        _bgSwatch.Margin = new Thickness(28, 24, 0, 0);
-        _fgSwatch = Swatch(_fg, 36, 36, foreground: true);
+        _bgSwatch.Margin = new Thickness(34, 26, 0, 0);
+        _fgSwatch = Swatch(_fg, 44, 44, foreground: true);
         _fgSwatch.HorizontalAlignment = HorizontalAlignment.Left;
         _fgSwatch.Margin = new Thickness(4, 0, 0, 0);
         colorArea.Children.Add(_bgSwatch);
         colorArea.Children.Add(_fgSwatch);
 
-        var swap = new Button { Content = "⇄", Margin = new Thickness(76, 0, 0, 0) };
+        var swap = new Button { Content = "⇄", Margin = new Thickness(92, 0, 0, 0) };
         ToolTipService.SetToolTip(swap, "前景色と背景色を入れ替え (X)");
         AutomationProperties.SetName(swap, "前景色と背景色を入れ替え");
         swap.Click += (_, _) => SwapColors();
-        var reset = new Button { Content = "白黒", Margin = new Thickness(124, 0, 0, 0) };
+        var reset = new Button { Content = "白黒", Margin = new Thickness(140, 0, 0, 0) };
         ToolTipService.SetToolTip(reset, "初期色に戻す (D)");
         reset.Click += (_, _) => { _fg = Colors.Black; _bg = Colors.White; UpdateColorSwatches(); };
         colorArea.Children.Add(swap);
@@ -827,7 +945,7 @@ public sealed partial class MainWindow : Window
         {
             Width = width,
             Height = height,
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(width / 2),
             Background = new SolidColorBrush(color),
             BorderBrush = Theme.Stroke(_root),
             BorderThickness = new Thickness(1),
@@ -857,10 +975,11 @@ public sealed partial class MainWindow : Window
             var button = new Button
             {
                 Background = new SolidColorBrush(color),
+                Width = 24,
                 Height = 24,
                 Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(4),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
+                CornerRadius = new CornerRadius(12),
+                HorizontalAlignment = HorizontalAlignment.Center,
             };
             AutomationProperties.SetName(button, $"プリセットカラー {presets[i]}");
             var captured = color;
@@ -878,6 +997,7 @@ public sealed partial class MainWindow : Window
         var picker = new ColorPicker
         {
             Color = foreground ? _fg : _bg,
+            ColorSpectrumShape = ColorSpectrumShape.Ring,
             IsAlphaEnabled = true,
             IsHexInputVisible = true,
         };
@@ -951,6 +1071,17 @@ public sealed partial class MainWindow : Window
             button.Foreground = selected
                 ? new SolidColorBrush(Colors.White)
                 : Theme.PrimaryText(_root);
+            if (_toolIconShapes.TryGetValue(t, out var shapes))
+            {
+                var brush = selected
+                    ? new SolidColorBrush(Colors.White)
+                    : Theme.PrimaryText(_root);
+                foreach (var shape in shapes)
+                {
+                    shape.Stroke = brush;
+                    if (shape.Tag as string == "fill") shape.Fill = brush;
+                }
+            }
         }
     }
 
