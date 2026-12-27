@@ -3,6 +3,7 @@ using AITool.ImageEditor.Core;
 using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -106,6 +107,7 @@ public sealed partial class MainWindow : Window
 
     private readonly Dictionary<Tool, Button> _toolButtons = new();
     private StackPanel _tabStrip = null!;
+    private readonly List<Border> _cardBorders = new();
     private TextBlock _toolNameText = null!;
     private TextBlock _statusText = null!;
     private TextBlock _zoomText = null!;
@@ -129,6 +131,9 @@ public sealed partial class MainWindow : Window
         _tabs.Add(_activeTab);
         Title = "AITool ImageEditor";
         SystemBackdrop = new MicaBackdrop();
+        ExtendsContentIntoTitleBar = true;
+        AppWindow.TitleBar.PreferredHeightOption =
+            Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
         AppWindow.Resize(new SizeInt32(1440, 900));
         BuildLayout();
         RefreshAll();
@@ -144,9 +149,10 @@ public sealed partial class MainWindow : Window
     {
         _root = new Grid
         {
-            RequestedTheme = ElementTheme.Dark,
-            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+            // No RequestedTheme: follows the Windows light/dark setting live.
+            Background = new SolidColorBrush(Colors.Transparent),
         };
+        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -154,24 +160,30 @@ public sealed partial class MainWindow : Window
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.KeyDown += OnKeyDown;
         _root.IsTabStop = true;
+        _root.ActualThemeChanged += (_, _) => RefreshTheme();
+
+        var titleBar = BuildTitleBar();
+        Grid.SetRow(titleBar, 0);
+        _root.Children.Add(titleBar);
+        SetTitleBar(titleBar);
 
         var menuBar = BuildMenuBar();
-        Grid.SetRow(menuBar, 0);
+        Grid.SetRow(menuBar, 1);
         _root.Children.Add(menuBar);
 
         var optionsBar = BuildOptionsBar();
-        Grid.SetRow(optionsBar, 1);
+        Grid.SetRow(optionsBar, 2);
         _root.Children.Add(optionsBar);
 
         var tabBar = BuildTabBar();
-        Grid.SetRow(tabBar, 2);
+        Grid.SetRow(tabBar, 3);
         _root.Children.Add(tabBar);
 
         var main = new Grid();
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
-        Grid.SetRow(main, 3);
+        Grid.SetRow(main, 4);
         _root.Children.Add(main);
 
         var toolbar = BuildToolbar();
@@ -203,7 +215,7 @@ public sealed partial class MainWindow : Window
             Content = _canvasFrame,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Background = new SolidColorBrush(Color.FromArgb(255, 40, 40, 40)),
+            Background = Theme.CanvasSurround(_root),
         };
         _scroller.SizeChanged += (_, _) => UpdateCanvasFrame();
         Grid.SetColumn(_scroller, 1);
@@ -213,8 +225,14 @@ public sealed partial class MainWindow : Window
         Grid.SetColumn(rightPanel, 2);
         main.Children.Add(rightPanel);
 
-        _statusText = new TextBlock { Margin = new Thickness(8, 4, 8, 4), FontSize = 12 };
-        Grid.SetRow(_statusText, 4);
+        _statusText = new TextBlock
+        {
+            Margin = new Thickness(12, 4, 12, 6),
+            FontSize = 12,
+            FontFamily = new FontFamily("Consolas"),
+            Foreground = Theme.SecondaryText(_root),
+        };
+        Grid.SetRow(_statusText, 5);
         _root.Children.Add(_statusText);
 
         // Off-screen host used to render text-tool glyphs to pixels.
@@ -225,10 +243,73 @@ public sealed partial class MainWindow : Window
             Margin = new Thickness(-10000, 0, 0, 0),
             IsHitTestVisible = false,
         };
-        Grid.SetRowSpan(_hiddenHost, 5);
+        Grid.SetRowSpan(_hiddenHost, 6);
         _root.Children.Add(_hiddenHost);
 
         Content = _root;
+    }
+
+    private Grid BuildTitleBar()
+    {
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Padding = new Thickness(16, 8, 140, 4),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(new FontIcon
+        {
+            Glyph = "\uE790",
+            FontSize = 18,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "AITool ImageEditor",
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = version is null ? "" : $"v{version.Major}.{version.Minor}.{version.Build}",
+            FontSize = 12,
+            Foreground = Theme.SecondaryText(_root),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        return new Grid { Children = { panel } };
+    }
+
+    /// <summary>Card surface (Fluent fill + stroke, 8px corners) that recolors on theme change.</summary>
+    private Border Card(UIElement child, Thickness margin)
+    {
+        var border = new Border
+        {
+            Child = child,
+            Margin = margin,
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Background = Theme.Card(_root),
+            BorderBrush = Theme.Stroke(_root),
+        };
+        _cardBorders.Add(border);
+        return border;
+    }
+
+    private void RefreshTheme()
+    {
+        foreach (var border in _cardBorders)
+        {
+            border.Background = Theme.Card(_root);
+            border.BorderBrush = Theme.Stroke(_root);
+        }
+        if (_scroller is not null) _scroller.Background = Theme.CanvasSurround(_root);
+        if (_statusText is not null) _statusText.Foreground = Theme.SecondaryText(_root);
+        RefreshTabStrip();
+        if (_layersPanel is not null) RefreshLayers();
+        HighlightToolButtons();
     }
 
     // ---------- document tabs ----------
@@ -250,7 +331,7 @@ public sealed partial class MainWindow : Window
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             },
-            Background = new SolidColorBrush(Color.FromArgb(255, 37, 37, 37)),
+            Background = new SolidColorBrush(Colors.Transparent),
         };
     }
 
@@ -281,6 +362,7 @@ public sealed partial class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
             };
             ToolTipService.SetToolTip(close, "タブを閉じる (Ctrl+W)");
+            AutomationProperties.SetName(close, $"{tab.DisplayName} を閉じる");
             close.Click += (_, _) => _ = CloseTabAsync(captured);
 
             var content = new StackPanel
@@ -295,10 +377,12 @@ public sealed partial class MainWindow : Window
             var border = new Border
             {
                 Child = content,
-                CornerRadius = new CornerRadius(6, 6, 0, 0),
-                Background = isActive
-                    ? new SolidColorBrush(Color.FromArgb(255, 62, 62, 62))
-                    : new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+                CornerRadius = new CornerRadius(8, 8, 0, 0),
+                BorderThickness = isActive
+                    ? new Thickness(1, 1, 1, 3)
+                    : new Thickness(1, 1, 1, 0),
+                BorderBrush = isActive ? Theme.Accent(_root) : Theme.Stroke(_root),
+                Background = isActive ? Theme.Card(_root) : Theme.Layer(_root),
             };
             ToolTipService.SetToolTip(border, tab.FilePath ?? "無題のドキュメント");
             border.PointerPressed += (_, e) =>
@@ -321,6 +405,7 @@ public sealed partial class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
         };
         ToolTipService.SetToolTip(add, "新規ドキュメント (Ctrl+N)");
+        AutomationProperties.SetName(add, "新規ドキュメント");
         add.Click += (_, _) => _ = NewDocumentAsync();
         _tabStrip.Children.Add(add);
     }
@@ -386,7 +471,7 @@ public sealed partial class MainWindow : Window
             return item;
         }
 
-        var bar = new MenuBar();
+        var bar = new MenuBar { Background = new SolidColorBrush(Colors.Transparent) };
 
         var file = new MenuBarItem { Title = "ファイル" };
         file.Items.Add(Item("新規… (Ctrl+N)", () => _ = NewDocumentAsync()));
@@ -488,33 +573,43 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(fillCheck);
 
         var zoomOut = new Button { Content = "−" };
+        AutomationProperties.SetName(zoomOut, "ズームアウト");
         zoomOut.Click += (_, _) => SetZoom(_zoom / 1.25);
         var zoomIn = new Button { Content = "＋" };
+        AutomationProperties.SetName(zoomIn, "ズームイン");
         zoomIn.Click += (_, _) => SetZoom(_zoom * 1.25);
         var fit = new Button { Content = "全体表示" };
         fit.Click += (_, _) => FitZoom();
-        _zoomText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MinWidth = 52 };
+        _zoomText = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 52,
+            FontFamily = new FontFamily("Consolas"),
+        };
         panel.Children.Add(zoomOut);
         panel.Children.Add(_zoomText);
         panel.Children.Add(zoomIn);
         panel.Children.Add(fit);
 
-        return new Border
+        return Card(new ScrollViewer
         {
-            Child = new ScrollViewer
-            {
-                Content = panel,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            },
-            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
-        };
+            Content = panel,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        }, new Thickness(8, 4, 8, 4));
     }
 
     private StackPanel OptionSlider(string label, double min, double max, double value,
         Action<double> onChange, Func<double, string> format)
     {
-        var valueText = new TextBlock { Text = format(value), FontSize = 12, MinWidth = 44 };
+        var valueText = new TextBlock
+        {
+            Text = format(value),
+            FontSize = 12,
+            MinWidth = 44,
+            FontFamily = new FontFamily("Consolas"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         var slider = new Slider
         {
             Minimum = min,
@@ -558,35 +653,40 @@ public sealed partial class MainWindow : Window
             (Tool.Hand, "手のひら", "手のひら (H) — 中ボタンドラッグでも可"),
         };
 
-        var panel = new StackPanel { Spacing = 2, Padding = new Thickness(4) };
+        var panel = new StackPanel { Spacing = 4, Padding = new Thickness(8) };
         foreach (var (tool, label, tip) in tools)
         {
             var button = new Button
             {
                 Content = new TextBlock { Text = label, FontSize = 11 },
-                Width = 52,
-                Height = 40,
+                Width = 56,
+                Height = 44,
                 Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
             };
             ToolTipService.SetToolTip(button, tip);
+            AutomationProperties.SetName(button, tip);
             var captured = tool;
             button.Click += (_, _) => SelectTool(captured);
             _toolButtons[tool] = button;
             panel.Children.Add(button);
         }
 
-        return new Border
+        return Card(new ScrollViewer
         {
-            Child = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
-            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
-        };
+            Content = panel,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        }, new Thickness(8, 0, 0, 8));
     }
 
     private Border BuildRightPanel()
     {
+        var outer = new StackPanel { Spacing = 8, Padding = new Thickness(8, 0, 8, 8) };
         var panel = new StackPanel { Spacing = 10, Padding = new Thickness(12) };
 
-        panel.Children.Add(Header("カラー"));
+        panel.Children.Add(Header("\uE790", "カラー"));
         var colorArea = new Grid { Height = 64 };
         _bgSwatch = Swatch(_bg, 36, 36, foreground: false);
         _bgSwatch.HorizontalAlignment = HorizontalAlignment.Left;
@@ -599,6 +699,7 @@ public sealed partial class MainWindow : Window
 
         var swap = new Button { Content = "⇄", Margin = new Thickness(76, 0, 0, 0) };
         ToolTipService.SetToolTip(swap, "前景色と背景色を入れ替え (X)");
+        AutomationProperties.SetName(swap, "前景色と背景色を入れ替え");
         swap.Click += (_, _) => SwapColors();
         var reset = new Button { Content = "白黒", Margin = new Thickness(124, 0, 0, 0) };
         ToolTipService.SetToolTip(reset, "初期色に戻す (D)");
@@ -618,8 +719,10 @@ public sealed partial class MainWindow : Window
         };
         panel.Children.Add(_hexBox);
         panel.Children.Add(BuildSwatchGrid());
+        outer.Children.Add(Card(panel, new Thickness(0)));
 
-        panel.Children.Add(Header("レイヤー"));
+        panel = new StackPanel { Spacing = 10, Padding = new Thickness(12) };
+        panel.Children.Add(Header("\uE81E", "レイヤー"));
         _blendBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var name in new[] { "通常", "乗算", "スクリーン", "オーバーレイ", "比較（暗）", "比較（明）" })
             _blendBox.Items.Add(name);
@@ -663,7 +766,7 @@ public sealed partial class MainWindow : Window
 
         var layerButtons = new StackPanel { Spacing = 6 };
         var layerRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        layerRow1.Children.Add(SmallButton("新規", AddLayer));
+        layerRow1.Children.Add(SmallButton("新規", AddLayer, accent: true));
         layerRow1.Children.Add(SmallButton("複製", () => Execute(() => _doc.DuplicateActiveLayer())));
         layerRow1.Children.Add(SmallButton("削除", DeleteLayer));
         layerRow1.Children.Add(SmallButton("結合", () => Execute(() => _doc.MergeDown())));
@@ -673,24 +776,47 @@ public sealed partial class MainWindow : Window
         layerButtons.Children.Add(layerRow1);
         layerButtons.Children.Add(layerRow2);
         panel.Children.Add(layerButtons);
+        outer.Children.Add(Card(panel, new Thickness(0)));
 
         return new Border
         {
-            Child = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
-            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+            Child = new ScrollViewer { Content = outer, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Background = new SolidColorBrush(Colors.Transparent),
         };
     }
 
-    private static TextBlock Header(string text) => new()
+    private static StackPanel Header(string glyph, string text)
     {
-        Text = text,
-        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-        FontSize = 13,
-    };
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        header.Children.Add(new FontIcon
+        {
+            Glyph = glyph,
+            FontSize = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        header.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontSize = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        return header;
+    }
 
-    private static Button SmallButton(string label, Action action)
+    private Button SmallButton(string label, Action action, bool accent = false)
     {
-        var button = new Button { Content = label, Padding = new Thickness(8, 4, 8, 4) };
+        var button = new Button
+        {
+            Content = label,
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+        };
+        if (accent)
+        {
+            button.Background = Theme.Accent(_root);
+            button.Foreground = new SolidColorBrush(Colors.White);
+        }
         button.Click += (_, _) => action();
         return button;
     }
@@ -701,8 +827,9 @@ public sealed partial class MainWindow : Window
         {
             Width = width,
             Height = height,
+            CornerRadius = new CornerRadius(6),
             Background = new SolidColorBrush(color),
-            BorderBrush = new SolidColorBrush(Colors.Gray),
+            BorderBrush = Theme.Stroke(_root),
             BorderThickness = new Thickness(1),
         };
         ToolTipService.SetToolTip(border, foreground ? "前景色（クリックで変更）" : "背景色（クリックで変更）");
@@ -732,8 +859,10 @@ public sealed partial class MainWindow : Window
                 Background = new SolidColorBrush(color),
                 Height = 24,
                 Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(4),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
+            AutomationProperties.SetName(button, $"プリセットカラー {presets[i]}");
             var captured = color;
             button.Click += (_, _) => { _fg = captured; UpdateColorSwatches(); };
             button.RightTapped += (_, _) => { _bg = captured; UpdateColorSwatches(); };
@@ -806,14 +935,23 @@ public sealed partial class MainWindow : Window
             Tool.Hand => "手のひら",
             _ => "",
         };
-        foreach (var (t, button) in _toolButtons)
-        {
-            button.Background = t == tool
-                ? new SolidColorBrush(Color.FromArgb(255, 0, 120, 215))
-                : new SolidColorBrush(Colors.Transparent);
-        }
+        HighlightToolButtons();
         _brushCursor.Visibility = Visibility.Collapsed;
         _root.Focus(FocusState.Programmatic);
+    }
+
+    private void HighlightToolButtons()
+    {
+        foreach (var (t, button) in _toolButtons)
+        {
+            var selected = t == _tool;
+            button.Background = selected
+                ? Theme.Accent(_root)
+                : new SolidColorBrush(Colors.Transparent);
+            button.Foreground = selected
+                ? new SolidColorBrush(Colors.White)
+                : Theme.PrimaryText(_root);
+        }
     }
 
     private void MarkDirty()
@@ -910,7 +1048,8 @@ public sealed partial class MainWindow : Window
             {
                 var index = i;
                 var layer = _doc.Layers[i];
-                var row = new Grid { ColumnSpacing = 6, Padding = new Thickness(6, 4, 6, 4) };
+                var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(8, 6, 8, 6) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -922,10 +1061,27 @@ public sealed partial class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 ToolTipService.SetToolTip(visibility, "表示/非表示");
+                AutomationProperties.SetName(visibility, $"{layer.Name} の表示/非表示");
                 visibility.Checked += (_, _) => { layer.Visible = true; MarkDirty(); RefreshCanvas(); };
                 visibility.Unchecked += (_, _) => { layer.Visible = false; MarkDirty(); RefreshCanvas(); };
                 Grid.SetColumn(visibility, 0);
                 row.Children.Add(visibility);
+
+                var thumbnail = new Border
+                {
+                    Width = 44,
+                    Height = 32,
+                    CornerRadius = new CornerRadius(4),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = Theme.Stroke(_root),
+                    Child = new Image
+                    {
+                        Source = MakeLayerThumbnail(layer),
+                        Stretch = Stretch.Uniform,
+                    },
+                };
+                Grid.SetColumn(thumbnail, 1);
+                row.Children.Add(thumbnail);
 
                 var name = new TextBlock
                 {
@@ -933,25 +1089,28 @@ public sealed partial class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 };
-                Grid.SetColumn(name, 1);
+                Grid.SetColumn(name, 2);
                 row.Children.Add(name);
 
                 var opacity = new TextBlock
                 {
                     Text = $"{layer.Opacity * 100:0}%",
                     FontSize = 11,
+                    FontFamily = new FontFamily("Consolas"),
+                    Foreground = Theme.SecondaryText(_root),
                     VerticalAlignment = VerticalAlignment.Center,
                 };
-                Grid.SetColumn(opacity, 2);
+                Grid.SetColumn(opacity, 3);
                 row.Children.Add(opacity);
 
+                var isActive = i == _doc.ActiveIndex;
                 var border = new Border
                 {
                     Child = row,
-                    CornerRadius = new CornerRadius(4),
-                    Background = i == _doc.ActiveIndex
-                        ? new SolidColorBrush(Color.FromArgb(255, 0, 90, 160))
-                        : new SolidColorBrush(Color.FromArgb(255, 60, 60, 60)),
+                    CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(isActive ? 2 : 1),
+                    BorderBrush = isActive ? Theme.Accent(_root) : Theme.Stroke(_root),
+                    Background = isActive ? Theme.Layer(_root) : Theme.Card(_root),
                 };
                 border.PointerPressed += (_, _) =>
                 {
@@ -974,6 +1133,32 @@ public sealed partial class MainWindow : Window
         {
             _refreshingLayers = false;
         }
+    }
+
+    /// <summary>Downscaled nearest-neighbor preview of a layer's pixels.</summary>
+    private static WriteableBitmap MakeLayerThumbnail(Layer layer)
+    {
+        const int maxSize = 64;
+        var scale = Math.Min(1.0, (double)maxSize / Math.Max(layer.Width, layer.Height));
+        var width = Math.Max(1, (int)Math.Round(layer.Width * scale));
+        var height = Math.Max(1, (int)Math.Round(layer.Height * scale));
+        var bitmap = new WriteableBitmap(width, height);
+        var pixels = new byte[width * height * 4];
+        for (var y = 0; y < height; y++)
+        {
+            var sourceY = Math.Min(layer.Height - 1, (int)(y / scale));
+            for (var x = 0; x < width; x++)
+            {
+                var sourceX = Math.Min(layer.Width - 1, (int)(x / scale));
+                var source = (sourceY * layer.Width + sourceX) * 4;
+                var dest = (y * width + x) * 4;
+                Array.Copy(layer.Pixels, source, pixels, dest, 4);
+            }
+        }
+        using (var stream = bitmap.PixelBuffer.AsStream())
+            stream.Write(pixels, 0, pixels.Length);
+        bitmap.Invalidate();
+        return bitmap;
     }
 
     private void UpdateStatus(Point? docPoint)
