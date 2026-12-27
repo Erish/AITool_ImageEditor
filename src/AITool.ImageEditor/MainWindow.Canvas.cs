@@ -1,5 +1,6 @@
 using AITool.ImageEditor.Core;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -7,6 +8,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace AITool.ImageEditor;
 
@@ -23,6 +25,10 @@ public sealed partial class MainWindow
     private int _moveStartOffsetX;
     private int _moveStartOffsetY;
     private Rgba _strokeColor;
+    private bool _zoomDragging;
+    private Point _zoomDragStart;
+    private Point _zoomDragDocPoint;
+    private double _zoomDragStartZoom;
 
     private Point ToDocPoint(PointerRoutedEventArgs e)
     {
@@ -42,6 +48,17 @@ public sealed partial class MainWindow
         _historyPushedForDrag = false;
         _dragStartDoc = docPoint;
         _lastDocPoint = docPoint;
+
+        // Ctrl+Space+drag: scrubby zoom anchored at the pressed point.
+        if (IsKeyDown(VirtualKey.Control) && IsKeyDown(VirtualKey.Space))
+        {
+            _zoomDragging = true;
+            _zoomDragStart = e.GetCurrentPoint(_scroller).Position;
+            _zoomDragDocPoint = docPoint;
+            _zoomDragStartZoom = _zoom;
+            e.Handled = true;
+            return;
+        }
 
         if (_tool == Tool.Hand || middle)
         {
@@ -117,6 +134,15 @@ public sealed partial class MainWindow
 
         if (!_dragging) return;
 
+        if (_zoomDragging)
+        {
+            var pos = e.GetCurrentPoint(_scroller).Position;
+            var delta = (pos.X - _zoomDragStart.X) + (_zoomDragStart.Y - pos.Y);
+            SetZoomAnchored(_zoomDragStartZoom * Math.Pow(2, delta / 200),
+                _zoomDragDocPoint, _zoomDragStart);
+            return;
+        }
+
         if (_tool == Tool.Hand || e.GetCurrentPoint(_canvasHost).Properties.IsMiddleButtonPressed)
         {
             var pos = e.GetCurrentPoint(_scroller).Position;
@@ -184,6 +210,12 @@ public sealed partial class MainWindow
         var wasDragging = _dragging;
         _dragging = false;
         _stroking = false;
+        if (_zoomDragging)
+        {
+            _zoomDragging = false;
+            e.Handled = true;
+            return;
+        }
         if (!wasDragging) return;
 
         switch (_tool)
@@ -312,7 +344,25 @@ public sealed partial class MainWindow
         }
     }
 
+    private static bool IsKeyDown(VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key)
+            .HasFlag(CoreVirtualKeyStates.Down);
+
     // ---------- zoom ----------
+
+    /// <summary>Zooms while keeping the given document point at the anchor screen position.</summary>
+    private void SetZoomAnchored(double zoom, Point docPoint, Point anchor)
+    {
+        _zoom = Math.Clamp(zoom, 0.05, 16);
+        RefreshCanvas();
+        var hostLeft = (_canvasFrame.Width - _canvasHost.Width) / 2;
+        var hostTop = (_canvasFrame.Height - _canvasHost.Height) / 2;
+        _scroller.ChangeView(
+            hostLeft + docPoint.X * _zoom - anchor.X,
+            hostTop + docPoint.Y * _zoom - anchor.Y,
+            null, disableAnimation: true);
+        UpdateStatus(null);
+    }
 
     private void SetZoom(double zoom)
     {

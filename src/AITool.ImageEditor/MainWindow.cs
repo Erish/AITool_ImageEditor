@@ -159,6 +159,7 @@ public sealed partial class MainWindow : Window
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.KeyDown += OnKeyDown;
+        _root.KeyUp += OnKeyUp;
         _root.IsTabStop = true;
         _root.ActualThemeChanged += (_, _) => RefreshTheme();
 
@@ -650,7 +651,7 @@ public sealed partial class MainWindow : Window
             (Tool.Rectangle, "矩形", "矩形ツール (U)"),
             (Tool.Ellipse, "楕円", "楕円ツール (O)"),
             (Tool.Text, "文字", "文字ツール (T)"),
-            (Tool.Hand, "手のひら", "手のひら (H) — 中ボタンドラッグでも可"),
+            (Tool.Hand, "手のひら", "手のひら (H / Space長押し) — Ctrl+Space+ドラッグで拡大縮小"),
         };
 
         var panel = new StackPanel { Spacing = 4, Padding = new Thickness(8) };
@@ -825,6 +826,7 @@ public sealed partial class MainWindow : Window
         colorArea.Children.Add(swap);
         colorArea.Children.Add(reset);
         panel.Children.Add(colorArea);
+        panel.Children.Add(BuildColorWheel());
 
         _hexBox = new TextBox { PlaceholderText = "#RRGGBB（前景色）" };
         _hexBox.KeyDown += (_, e) =>
@@ -1021,6 +1023,7 @@ public sealed partial class MainWindow : Window
         _fgSwatch.Background = new SolidColorBrush(_fg);
         _bgSwatch.Background = new SolidColorBrush(_bg);
         _hexBox.Text = $"#{_fg.R:X2}{_fg.G:X2}{_fg.B:X2}";
+        SyncColorWheelFromForeground();
     }
 
     private static bool TryParseHex(string text, out Color color)
@@ -1313,6 +1316,18 @@ public sealed partial class MainWindow : Window
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
             .HasFlag(CoreVirtualKeyStates.Down);
 
+        // Holding Space temporarily switches to the hand tool (Ctrl+Space+drag zooms).
+        if (e.Key == VirtualKey.Space)
+        {
+            if (_toolBeforeSpace is null && _tool != Tool.Hand)
+            {
+                _toolBeforeSpace = _tool;
+                SelectTool(Tool.Hand);
+            }
+            e.Handled = true;
+            return;
+        }
+
         if (ctrl)
         {
             switch (e.Key)
@@ -1332,18 +1347,18 @@ public sealed partial class MainWindow : Window
 
         switch (e.Key)
         {
-            case VirtualKey.V: SelectTool(Tool.Move); break;
-            case VirtualKey.M: SelectTool(Tool.Select); break;
-            case VirtualKey.B: SelectTool(Tool.Brush); break;
-            case VirtualKey.P: SelectTool(Tool.Pencil); break;
-            case VirtualKey.E: SelectTool(Tool.Eraser); break;
-            case VirtualKey.G: SelectTool(Tool.Fill); break;
-            case VirtualKey.I: SelectTool(Tool.Eyedropper); break;
-            case VirtualKey.L: SelectTool(Tool.Line); break;
-            case VirtualKey.U: SelectTool(Tool.Rectangle); break;
-            case VirtualKey.O: SelectTool(Tool.Ellipse); break;
-            case VirtualKey.T: SelectTool(Tool.Text); break;
-            case VirtualKey.H: SelectTool(Tool.Hand); break;
+            case VirtualKey.V: SelectToolFromShortcut(Tool.Move); break;
+            case VirtualKey.M: SelectToolFromShortcut(Tool.Select); break;
+            case VirtualKey.B: SelectToolFromShortcut(Tool.Brush); break;
+            case VirtualKey.P: SelectToolFromShortcut(Tool.Pencil); break;
+            case VirtualKey.E: SelectToolFromShortcut(Tool.Eraser); break;
+            case VirtualKey.G: SelectToolFromShortcut(Tool.Fill); break;
+            case VirtualKey.I: SelectToolFromShortcut(Tool.Eyedropper); break;
+            case VirtualKey.L: SelectToolFromShortcut(Tool.Line); break;
+            case VirtualKey.U: SelectToolFromShortcut(Tool.Rectangle); break;
+            case VirtualKey.O: SelectToolFromShortcut(Tool.Ellipse); break;
+            case VirtualKey.T: SelectToolFromShortcut(Tool.Text); break;
+            case VirtualKey.H: SelectToolFromShortcut(Tool.Hand); break;
             case VirtualKey.X: SwapColors(); break;
             case VirtualKey.D: _fg = Colors.Black; _bg = Colors.White; UpdateColorSwatches(); break;
             case VirtualKey.Delete: ClearSelection(); break;
@@ -1355,6 +1370,24 @@ public sealed partial class MainWindow : Window
                 else return;
                 break;
         }
+        e.Handled = true;
+    }
+
+    private Tool? _toolBeforeSpace;
+
+    private void SelectToolFromShortcut(Tool tool)
+    {
+        if (_toolBeforeSpace is not null)
+            _toolBeforeSpace = tool;
+        else
+            SelectTool(tool);
+    }
+
+    private void OnKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Space || _toolBeforeSpace is null) return;
+        SelectTool(_toolBeforeSpace.Value);
+        _toolBeforeSpace = null;
         e.Handled = true;
     }
 
