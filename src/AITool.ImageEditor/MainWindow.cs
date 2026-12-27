@@ -1,0 +1,857 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using AITool.ImageEditor.Core;
+using Microsoft.UI;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI;
+using Windows.UI.Core;
+
+namespace AITool.ImageEditor;
+
+public sealed partial class MainWindow : Window
+{
+    private enum Tool
+    {
+        Move, Select, Brush, Pencil, Eraser, Fill, Eyedropper,
+        Line, Rectangle, Ellipse, Text, Hand,
+    }
+
+    private Document _doc = Document.CreateBlank(1280, 720, Rgba.White);
+    private readonly History _history = new();
+    private string? _filePath;
+    private bool _dirty;
+
+    private Tool _tool = Tool.Brush;
+    private Color _fg = Colors.Black;
+    private Color _bg = Colors.White;
+    private double _brushSize = 24;
+    private double _brushOpacity = 1.0;
+    private double _hardness = 0.8;
+    private int _tolerance = 32;
+    private bool _shapeFill;
+    private double _zoom = 1.0;
+
+    private Grid _root = null!;
+    private ScrollViewer _scroller = null!;
+    private Grid _canvasFrame = null!;
+    private Canvas _canvasHost = null!;
+    private Image _canvasImage = null!;
+    private Canvas _overlay = null!;
+    private Canvas _hiddenHost = null!;
+    private WriteableBitmap? _bitmap;
+    private readonly Rectangle _selectionRect = new()
+    {
+        Stroke = new SolidColorBrush(Colors.DeepSkyBlue),
+        StrokeThickness = 1,
+        StrokeDashArray = new DoubleCollection { 4, 4 },
+        Visibility = Visibility.Collapsed,
+        IsHitTestVisible = false,
+    };
+    private readonly Ellipse _brushCursor = new()
+    {
+        Stroke = new SolidColorBrush(Colors.Gray),
+        StrokeThickness = 1,
+        Visibility = Visibility.Collapsed,
+        IsHitTestVisible = false,
+    };
+    private Shape? _previewShape;
+
+    private readonly Dictionary<Tool, Button> _toolButtons = new();
+    private TextBlock _toolNameText = null!;
+    private TextBlock _statusText = null!;
+    private TextBlock _zoomText = null!;
+    private StackPanel _layersPanel = null!;
+    private Slider _layerOpacitySlider = null!;
+    private ComboBox _blendBox = null!;
+    private Border _fgSwatch = null!;
+    private Border _bgSwatch = null!;
+    private TextBox _hexBox = null!;
+    private bool _refreshingLayers;
+
+    private Rgba FgRgba => new(_fg.R, _fg.G, _fg.B, _fg.A);
+    private Rgba BgRgba => new(_bg.R, _bg.G, _bg.B, _bg.A);
+
+    public MainWindow()
+    {
+        Title = "AITool ImageEditor";
+        SystemBackdrop = new MicaBackdrop();
+        AppWindow.Resize(new SizeInt32(1440, 900));
+        BuildLayout();
+        RefreshAll();
+        SelectTool(Tool.Brush);
+        UpdateColorSwatches();
+        // Fit the initial document once the scroller has a size.
+        DispatcherQueue.TryEnqueue(() => { FitZoom(); _root.Focus(FocusState.Programmatic); });
+    }
+
+    // ---------- layout ----------
+
+    private void BuildLayout()
+    {
+        _root = new Grid
+        {
+            RequestedTheme = ElementTheme.Dark,
+            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+        };
+        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _root.KeyDown += OnKeyDown;
+        _root.IsTabStop = true;
+
+        var menuBar = BuildMenuBar();
+        Grid.SetRow(menuBar, 0);
+        _root.Children.Add(menuBar);
+
+        var optionsBar = BuildOptionsBar();
+        Grid.SetRow(optionsBar, 1);
+        _root.Children.Add(optionsBar);
+
+        var main = new Grid();
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(280) });
+        Grid.SetRow(main, 2);
+        _root.Children.Add(main);
+
+        var toolbar = BuildToolbar();
+        Grid.SetColumn(toolbar, 0);
+        main.Children.Add(toolbar);
+
+        _canvasImage = new Image { Stretch = Stretch.Fill, IsHitTestVisible = false };
+        _overlay = new Canvas { IsHitTestVisible = false };
+        _overlay.Children.Add(_selectionRect);
+        _overlay.Children.Add(_brushCursor);
+        _canvasHost = new Canvas
+        {
+            Background = new SolidColorBrush(Colors.Transparent),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _canvasHost.Children.Add(_canvasImage);
+        _canvasHost.Children.Add(_overlay);
+        _canvasHost.PointerPressed += OnCanvasPointerPressed;
+        _canvasHost.PointerMoved += OnCanvasPointerMoved;
+        _canvasHost.PointerReleased += OnCanvasPointerReleased;
+        _canvasHost.PointerExited += (_, _) => _brushCursor.Visibility = Visibility.Collapsed;
+        _canvasHost.PointerWheelChanged += OnCanvasWheel;
+
+        _canvasFrame = new Grid();
+        _canvasFrame.Children.Add(_canvasHost);
+        _scroller = new ScrollViewer
+        {
+            Content = _canvasFrame,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Background = new SolidColorBrush(Color.FromArgb(255, 40, 40, 40)),
+        };
+        _scroller.SizeChanged += (_, _) => UpdateCanvasFrame();
+        Grid.SetColumn(_scroller, 1);
+        main.Children.Add(_scroller);
+
+        var rightPanel = BuildRightPanel();
+        Grid.SetColumn(rightPanel, 2);
+        main.Children.Add(rightPanel);
+
+        _statusText = new TextBlock { Margin = new Thickness(8, 4, 8, 4), FontSize = 12 };
+        Grid.SetRow(_statusText, 3);
+        _root.Children.Add(_statusText);
+
+        // Off-screen host used to render text-tool glyphs to pixels.
+        _hiddenHost = new Canvas
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(-10000, 0, 0, 0),
+            IsHitTestVisible = false,
+        };
+        Grid.SetRowSpan(_hiddenHost, 4);
+        _root.Children.Add(_hiddenHost);
+
+        Content = _root;
+    }
+
+    private MenuBar BuildMenuBar()
+    {
+        MenuFlyoutItem Item(string text, Action action)
+        {
+            var item = new MenuFlyoutItem { Text = text };
+            item.Click += (_, _) => action();
+            return item;
+        }
+
+        var bar = new MenuBar();
+
+        var file = new MenuBarItem { Title = "ファイル" };
+        file.Items.Add(Item("新規… (Ctrl+N)", () => _ = NewDocumentAsync()));
+        file.Items.Add(Item("開く… (Ctrl+O)", () => _ = OpenAsync()));
+        file.Items.Add(new MenuFlyoutSeparator());
+        file.Items.Add(Item("保存 (Ctrl+S)", () => _ = SaveAsync()));
+        file.Items.Add(Item("プロジェクトとして保存… (.aiep)", () => _ = SaveProjectAsAsync()));
+        file.Items.Add(Item("画像として書き出し… (PNG/JPEG/BMP)", () => _ = ExportAsync()));
+        file.Items.Add(new MenuFlyoutSeparator());
+        file.Items.Add(Item("終了", () => Close()));
+        bar.Items.Add(file);
+
+        var edit = new MenuBarItem { Title = "編集" };
+        edit.Items.Add(Item("元に戻す (Ctrl+Z)", Undo));
+        edit.Items.Add(Item("やり直し (Ctrl+Y)", Redo));
+        edit.Items.Add(new MenuFlyoutSeparator());
+        edit.Items.Add(Item("選択範囲をクリア (Delete)", ClearSelection));
+        edit.Items.Add(Item("選択範囲を前景色で塗る", FillSelection));
+        edit.Items.Add(Item("選択解除 (Esc)", () => { _doc.Selection = null; RefreshCanvas(); }));
+        bar.Items.Add(edit);
+
+        var image = new MenuBarItem { Title = "イメージ" };
+        image.Items.Add(Item("画像サイズ変更…", () => _ = ResizeImageAsync()));
+        image.Items.Add(Item("キャンバスサイズ変更…", () => _ = ResizeCanvasAsync()));
+        image.Items.Add(new MenuFlyoutSeparator());
+        image.Items.Add(Item("90°回転（右）", () => Execute(() => _doc.Rotate90(true))));
+        image.Items.Add(Item("90°回転（左）", () => Execute(() => _doc.Rotate90(false))));
+        image.Items.Add(Item("左右反転", () => Execute(() => _doc.Flip(true))));
+        image.Items.Add(Item("上下反転", () => Execute(() => _doc.Flip(false))));
+        image.Items.Add(new MenuFlyoutSeparator());
+        image.Items.Add(Item("選択範囲で切り抜き", CropToSelection));
+        bar.Items.Add(image);
+
+        var layer = new MenuBarItem { Title = "レイヤー" };
+        layer.Items.Add(Item("新規レイヤー", AddLayer));
+        layer.Items.Add(Item("レイヤーを複製", () => Execute(() => _doc.DuplicateActiveLayer())));
+        layer.Items.Add(Item("レイヤーを削除", DeleteLayer));
+        layer.Items.Add(new MenuFlyoutSeparator());
+        layer.Items.Add(Item("上へ移動", () => Execute(() => _doc.MoveActiveLayer(1))));
+        layer.Items.Add(Item("下へ移動", () => Execute(() => _doc.MoveActiveLayer(-1))));
+        layer.Items.Add(Item("下のレイヤーと結合", () => Execute(() => _doc.MergeDown())));
+        layer.Items.Add(Item("画像を統合", () => Execute(() => _doc.Flatten())));
+        layer.Items.Add(new MenuFlyoutSeparator());
+        layer.Items.Add(Item("名前を変更…", () => _ = RenameLayerAsync()));
+        bar.Items.Add(layer);
+
+        var filter = new MenuBarItem { Title = "フィルター" };
+        filter.Items.Add(Item("階調の反転", () => Execute(() => Filters.Invert(_doc))));
+        filter.Items.Add(Item("グレースケール", () => Execute(() => Filters.Grayscale(_doc))));
+        filter.Items.Add(Item("セピア", () => Execute(() => Filters.Sepia(_doc))));
+        filter.Items.Add(new MenuFlyoutSeparator());
+        filter.Items.Add(Item("明るさ・コントラスト…", () => _ = BrightnessContrastAsync()));
+        filter.Items.Add(Item("色相・彩度…", () => _ = HueSaturationAsync()));
+        filter.Items.Add(new MenuFlyoutSeparator());
+        filter.Items.Add(Item("ぼかし…", () => _ = BlurAsync()));
+        filter.Items.Add(Item("シャープ…", () => _ = SharpenAsync()));
+        bar.Items.Add(filter);
+
+        var view = new MenuBarItem { Title = "表示" };
+        view.Items.Add(Item("拡大 (Ctrl+ホイール)", () => SetZoom(_zoom * 1.25)));
+        view.Items.Add(Item("縮小", () => SetZoom(_zoom / 1.25)));
+        view.Items.Add(Item("全体表示", FitZoom));
+        view.Items.Add(Item("100%", () => SetZoom(1)));
+        bar.Items.Add(view);
+
+        return bar;
+    }
+
+    private Border BuildOptionsBar()
+    {
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            Padding = new Thickness(10, 6, 10, 6),
+        };
+        _toolNameText = new TextBlock
+        {
+            Text = "ブラシ",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            MinWidth = 64,
+        };
+        panel.Children.Add(_toolNameText);
+
+        panel.Children.Add(OptionSlider("サイズ", 1, 200, _brushSize,
+            v => _brushSize = v, v => $"{v:0}px"));
+        panel.Children.Add(OptionSlider("不透明度", 1, 100, _brushOpacity * 100,
+            v => _brushOpacity = v / 100, v => $"{v:0}%"));
+        panel.Children.Add(OptionSlider("硬さ", 0, 100, _hardness * 100,
+            v => _hardness = v / 100, v => $"{v:0}%"));
+        panel.Children.Add(OptionSlider("許容値", 0, 255, _tolerance,
+            v => _tolerance = (int)v, v => $"{v:0}"));
+
+        var fillCheck = new CheckBox { Content = "図形を塗る", VerticalAlignment = VerticalAlignment.Center };
+        fillCheck.Checked += (_, _) => _shapeFill = true;
+        fillCheck.Unchecked += (_, _) => _shapeFill = false;
+        panel.Children.Add(fillCheck);
+
+        var zoomOut = new Button { Content = "−" };
+        zoomOut.Click += (_, _) => SetZoom(_zoom / 1.25);
+        var zoomIn = new Button { Content = "＋" };
+        zoomIn.Click += (_, _) => SetZoom(_zoom * 1.25);
+        var fit = new Button { Content = "全体表示" };
+        fit.Click += (_, _) => FitZoom();
+        _zoomText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MinWidth = 52 };
+        panel.Children.Add(zoomOut);
+        panel.Children.Add(_zoomText);
+        panel.Children.Add(zoomIn);
+        panel.Children.Add(fit);
+
+        return new Border
+        {
+            Child = new ScrollViewer
+            {
+                Content = panel,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            },
+            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+        };
+    }
+
+    private StackPanel OptionSlider(string label, double min, double max, double value,
+        Action<double> onChange, Func<double, string> format)
+    {
+        var valueText = new TextBlock { Text = format(value), FontSize = 12, MinWidth = 44 };
+        var slider = new Slider
+        {
+            Minimum = min,
+            Maximum = max,
+            Value = value,
+            Width = 110,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        slider.ValueChanged += (_, e) =>
+        {
+            onChange(e.NewValue);
+            valueText.Text = format(e.NewValue);
+        };
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        panel.Children.Add(slider);
+        panel.Children.Add(valueText);
+        return panel;
+    }
+
+    private Border BuildToolbar()
+    {
+        var tools = new (Tool Tool, string Label, string Tip)[]
+        {
+            (Tool.Move, "移動", "移動ツール (V) — レイヤーをドラッグ"),
+            (Tool.Select, "選択", "矩形選択 (M)"),
+            (Tool.Brush, "ブラシ", "ブラシツール (B) — 右ドラッグで背景色"),
+            (Tool.Pencil, "鉛筆", "鉛筆ツール (P)"),
+            (Tool.Eraser, "消しゴム", "消しゴム (E)"),
+            (Tool.Fill, "塗り", "塗りつぶし (G)"),
+            (Tool.Eyedropper, "スポイト", "スポイト (I) — 右クリックで背景色"),
+            (Tool.Line, "直線", "直線ツール (L)"),
+            (Tool.Rectangle, "矩形", "矩形ツール (U)"),
+            (Tool.Ellipse, "楕円", "楕円ツール (O)"),
+            (Tool.Text, "文字", "文字ツール (T)"),
+            (Tool.Hand, "手のひら", "手のひら (H) — 中ボタンドラッグでも可"),
+        };
+
+        var panel = new StackPanel { Spacing = 2, Padding = new Thickness(4) };
+        foreach (var (tool, label, tip) in tools)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = label, FontSize = 11 },
+                Width = 52,
+                Height = 40,
+                Padding = new Thickness(0),
+            };
+            ToolTipService.SetToolTip(button, tip);
+            var captured = tool;
+            button.Click += (_, _) => SelectTool(captured);
+            _toolButtons[tool] = button;
+            panel.Children.Add(button);
+        }
+
+        return new Border
+        {
+            Child = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+        };
+    }
+
+    private Border BuildRightPanel()
+    {
+        var panel = new StackPanel { Spacing = 10, Padding = new Thickness(12) };
+
+        panel.Children.Add(Header("カラー"));
+        var colorArea = new Grid { Height = 64 };
+        _bgSwatch = Swatch(_bg, 36, 36, foreground: false);
+        _bgSwatch.HorizontalAlignment = HorizontalAlignment.Left;
+        _bgSwatch.Margin = new Thickness(28, 24, 0, 0);
+        _fgSwatch = Swatch(_fg, 36, 36, foreground: true);
+        _fgSwatch.HorizontalAlignment = HorizontalAlignment.Left;
+        _fgSwatch.Margin = new Thickness(4, 0, 0, 0);
+        colorArea.Children.Add(_bgSwatch);
+        colorArea.Children.Add(_fgSwatch);
+
+        var swap = new Button { Content = "⇄", Margin = new Thickness(76, 0, 0, 0) };
+        ToolTipService.SetToolTip(swap, "前景色と背景色を入れ替え (X)");
+        swap.Click += (_, _) => SwapColors();
+        var reset = new Button { Content = "白黒", Margin = new Thickness(124, 0, 0, 0) };
+        ToolTipService.SetToolTip(reset, "初期色に戻す (D)");
+        reset.Click += (_, _) => { _fg = Colors.Black; _bg = Colors.White; UpdateColorSwatches(); };
+        colorArea.Children.Add(swap);
+        colorArea.Children.Add(reset);
+        panel.Children.Add(colorArea);
+
+        _hexBox = new TextBox { PlaceholderText = "#RRGGBB（前景色）" };
+        _hexBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter && TryParseHex(_hexBox.Text, out var color))
+            {
+                _fg = color;
+                UpdateColorSwatches();
+            }
+        };
+        panel.Children.Add(_hexBox);
+        panel.Children.Add(BuildSwatchGrid());
+
+        panel.Children.Add(Header("レイヤー"));
+        _blendBox = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var name in new[] { "通常", "乗算", "スクリーン", "オーバーレイ", "比較（暗）", "比較（明）" })
+            _blendBox.Items.Add(name);
+        _blendBox.SelectedIndex = 0;
+        _blendBox.SelectionChanged += (_, _) =>
+        {
+            if (_refreshingLayers || _blendBox.SelectedIndex < 0) return;
+            var mode = (BlendMode)_blendBox.SelectedIndex;
+            if (_doc.ActiveLayer.Blend == mode) return;
+            Execute(() => _doc.ActiveLayer.Blend = mode);
+        };
+        panel.Children.Add(_blendBox);
+
+        var opacityRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        opacityRow.Children.Add(new TextBlock
+        {
+            Text = "不透明度",
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        _layerOpacitySlider = new Slider
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 100,
+            Width = 150,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _layerOpacitySlider.ValueChanged += (_, e) =>
+        {
+            if (_refreshingLayers) return;
+            _doc.ActiveLayer.Opacity = e.NewValue / 100;
+            MarkDirty();
+            RefreshCanvas();
+        };
+        opacityRow.Children.Add(_layerOpacitySlider);
+        panel.Children.Add(opacityRow);
+
+        _layersPanel = new StackPanel { Spacing = 2 };
+        panel.Children.Add(_layersPanel);
+
+        var layerButtons = new StackPanel { Spacing = 6 };
+        var layerRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        layerRow1.Children.Add(SmallButton("新規", AddLayer));
+        layerRow1.Children.Add(SmallButton("複製", () => Execute(() => _doc.DuplicateActiveLayer())));
+        layerRow1.Children.Add(SmallButton("削除", DeleteLayer));
+        layerRow1.Children.Add(SmallButton("結合", () => Execute(() => _doc.MergeDown())));
+        var layerRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        layerRow2.Children.Add(SmallButton("↑ 上へ", () => Execute(() => _doc.MoveActiveLayer(1))));
+        layerRow2.Children.Add(SmallButton("↓ 下へ", () => Execute(() => _doc.MoveActiveLayer(-1))));
+        layerButtons.Children.Add(layerRow1);
+        layerButtons.Children.Add(layerRow2);
+        panel.Children.Add(layerButtons);
+
+        return new Border
+        {
+            Child = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Background = new SolidColorBrush(Color.FromArgb(255, 45, 45, 45)),
+        };
+    }
+
+    private static TextBlock Header(string text) => new()
+    {
+        Text = text,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        FontSize = 13,
+    };
+
+    private static Button SmallButton(string label, Action action)
+    {
+        var button = new Button { Content = label, Padding = new Thickness(8, 4, 8, 4) };
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private Border Swatch(Color color, double width, double height, bool foreground)
+    {
+        var border = new Border
+        {
+            Width = width,
+            Height = height,
+            Background = new SolidColorBrush(color),
+            BorderBrush = new SolidColorBrush(Colors.Gray),
+            BorderThickness = new Thickness(1),
+        };
+        ToolTipService.SetToolTip(border, foreground ? "前景色（クリックで変更）" : "背景色（クリックで変更）");
+        border.PointerPressed += (_, _) => ShowColorPicker(border, foreground);
+        return border;
+    }
+
+    private Grid BuildSwatchGrid()
+    {
+        var presets = new[]
+        {
+            "#000000", "#404040", "#808080", "#C0C0C0", "#FFFFFF", "#FF0000", "#FF8000", "#FFFF00",
+            "#80FF00", "#00C000", "#00FFFF", "#0080FF", "#0000FF", "#8000FF", "#FF00FF", "#FF8080",
+            "#804000", "#FFC0CB", "#FFE4B5", "#ADFF2F", "#20B2AA", "#4682B4", "#6A5ACD", "#D2691E",
+        };
+        var grid = new Grid { ColumnSpacing = 4, RowSpacing = 4 };
+        for (var c = 0; c < 8; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var r = 0; r < 3; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (var i = 0; i < presets.Length; i++)
+        {
+            TryParseHex(presets[i], out var color);
+            var button = new Button
+            {
+                Background = new SolidColorBrush(color),
+                Height = 24,
+                Padding = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            var captured = color;
+            button.Click += (_, _) => { _fg = captured; UpdateColorSwatches(); };
+            button.RightTapped += (_, _) => { _bg = captured; UpdateColorSwatches(); };
+            Grid.SetColumn(button, i % 8);
+            Grid.SetRow(button, i / 8);
+            grid.Children.Add(button);
+        }
+        return grid;
+    }
+
+    private void ShowColorPicker(FrameworkElement anchor, bool foreground)
+    {
+        var picker = new ColorPicker
+        {
+            Color = foreground ? _fg : _bg,
+            IsAlphaEnabled = true,
+            IsHexInputVisible = true,
+        };
+        picker.ColorChanged += (_, e) =>
+        {
+            if (foreground) _fg = e.NewColor;
+            else _bg = e.NewColor;
+            UpdateColorSwatches();
+        };
+        new Flyout { Content = picker }.ShowAt(anchor);
+    }
+
+    private void SwapColors()
+    {
+        (_fg, _bg) = (_bg, _fg);
+        UpdateColorSwatches();
+    }
+
+    private void UpdateColorSwatches()
+    {
+        _fgSwatch.Background = new SolidColorBrush(_fg);
+        _bgSwatch.Background = new SolidColorBrush(_bg);
+        _hexBox.Text = $"#{_fg.R:X2}{_fg.G:X2}{_fg.B:X2}";
+    }
+
+    private static bool TryParseHex(string text, out Color color)
+    {
+        color = Colors.Black;
+        var hex = text.Trim().TrimStart('#');
+        if (hex.Length != 6 || !uint.TryParse(hex,
+                System.Globalization.NumberStyles.HexNumber, null, out var value))
+            return false;
+        color = Color.FromArgb(255, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
+        return true;
+    }
+
+    // ---------- state / refresh ----------
+
+    private void SelectTool(Tool tool)
+    {
+        _tool = tool;
+        _toolNameText.Text = tool switch
+        {
+            Tool.Move => "移動",
+            Tool.Select => "矩形選択",
+            Tool.Brush => "ブラシ",
+            Tool.Pencil => "鉛筆",
+            Tool.Eraser => "消しゴム",
+            Tool.Fill => "塗りつぶし",
+            Tool.Eyedropper => "スポイト",
+            Tool.Line => "直線",
+            Tool.Rectangle => "矩形",
+            Tool.Ellipse => "楕円",
+            Tool.Text => "文字",
+            Tool.Hand => "手のひら",
+            _ => "",
+        };
+        foreach (var (t, button) in _toolButtons)
+        {
+            button.Background = t == tool
+                ? new SolidColorBrush(Color.FromArgb(255, 0, 120, 215))
+                : new SolidColorBrush(Colors.Transparent);
+        }
+        _brushCursor.Visibility = Visibility.Collapsed;
+        _root.Focus(FocusState.Programmatic);
+    }
+
+    private void MarkDirty()
+    {
+        _dirty = true;
+        UpdateTitle();
+    }
+
+    private void UpdateTitle()
+    {
+        var name = _filePath is null ? "無題" : System.IO.Path.GetFileName(_filePath);
+        Title = $"AITool ImageEditor - {name}{(_dirty ? " *" : "")}";
+    }
+
+    /// <summary>Pushes history, runs a mutation, and refreshes everything.</summary>
+    private void Execute(Action mutation, bool refreshLayers = true)
+    {
+        _history.Push(_doc);
+        mutation();
+        MarkDirty();
+        RefreshAll(refreshLayers);
+    }
+
+    private void RefreshAll(bool refreshLayers = true)
+    {
+        RefreshCanvas();
+        if (refreshLayers) RefreshLayers();
+        UpdateStatus(null);
+    }
+
+    private void RefreshCanvas()
+    {
+        var pixels = _doc.Composite(checkerboard: true);
+        if (_bitmap is null || _bitmap.PixelWidth != _doc.Width || _bitmap.PixelHeight != _doc.Height)
+        {
+            _bitmap = new WriteableBitmap(_doc.Width, _doc.Height);
+            _canvasImage.Source = _bitmap;
+        }
+        using (var stream = _bitmap.PixelBuffer.AsStream())
+        {
+            stream.Position = 0;
+            stream.Write(pixels, 0, pixels.Length);
+        }
+        _bitmap.Invalidate();
+
+        var displayWidth = _doc.Width * _zoom;
+        var displayHeight = _doc.Height * _zoom;
+        _canvasHost.Width = displayWidth;
+        _canvasHost.Height = displayHeight;
+        _canvasImage.Width = displayWidth;
+        _canvasImage.Height = displayHeight;
+        _overlay.Width = displayWidth;
+        _overlay.Height = displayHeight;
+        UpdateSelectionOverlay();
+        UpdateCanvasFrame();
+        _zoomText.Text = $"{_zoom * 100:0}%";
+        UpdateTitle();
+    }
+
+    private void UpdateCanvasFrame()
+    {
+        if (_scroller is null || _canvasHost is null) return;
+        _canvasFrame.Width = Math.Max(_scroller.ViewportWidth, _canvasHost.Width + 64);
+        _canvasFrame.Height = Math.Max(_scroller.ViewportHeight, _canvasHost.Height + 64);
+    }
+
+    private void UpdateSelectionOverlay()
+    {
+        if (_doc.Selection is { } sel && !sel.IsEmpty)
+        {
+            _selectionRect.Visibility = Visibility.Visible;
+            _selectionRect.Width = sel.Width * _zoom;
+            _selectionRect.Height = sel.Height * _zoom;
+            Canvas.SetLeft(_selectionRect, sel.X * _zoom);
+            Canvas.SetTop(_selectionRect, sel.Y * _zoom);
+        }
+        else
+        {
+            _selectionRect.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RefreshLayers()
+    {
+        _refreshingLayers = true;
+        try
+        {
+            _layersPanel.Children.Clear();
+            for (var i = _doc.Layers.Count - 1; i >= 0; i--)
+            {
+                var index = i;
+                var layer = _doc.Layers[i];
+                var row = new Grid { ColumnSpacing = 6, Padding = new Thickness(6, 4, 6, 4) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var visibility = new CheckBox
+                {
+                    IsChecked = layer.Visible,
+                    MinWidth = 0,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                ToolTipService.SetToolTip(visibility, "表示/非表示");
+                visibility.Checked += (_, _) => { layer.Visible = true; MarkDirty(); RefreshCanvas(); };
+                visibility.Unchecked += (_, _) => { layer.Visible = false; MarkDirty(); RefreshCanvas(); };
+                Grid.SetColumn(visibility, 0);
+                row.Children.Add(visibility);
+
+                var name = new TextBlock
+                {
+                    Text = layer.Name,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                Grid.SetColumn(name, 1);
+                row.Children.Add(name);
+
+                var opacity = new TextBlock
+                {
+                    Text = $"{layer.Opacity * 100:0}%",
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetColumn(opacity, 2);
+                row.Children.Add(opacity);
+
+                var border = new Border
+                {
+                    Child = row,
+                    CornerRadius = new CornerRadius(4),
+                    Background = i == _doc.ActiveIndex
+                        ? new SolidColorBrush(Color.FromArgb(255, 0, 90, 160))
+                        : new SolidColorBrush(Color.FromArgb(255, 60, 60, 60)),
+                };
+                border.PointerPressed += (_, _) =>
+                {
+                    _doc.ActiveIndex = index;
+                    RefreshLayers();
+                    UpdateStatus(null);
+                };
+                border.DoubleTapped += (_, _) =>
+                {
+                    _doc.ActiveIndex = index;
+                    _ = RenameLayerAsync();
+                };
+                _layersPanel.Children.Add(border);
+            }
+
+            _blendBox.SelectedIndex = (int)_doc.ActiveLayer.Blend;
+            _layerOpacitySlider.Value = _doc.ActiveLayer.Opacity * 100;
+        }
+        finally
+        {
+            _refreshingLayers = false;
+        }
+    }
+
+    private void UpdateStatus(Point? docPoint)
+    {
+        var cursor = docPoint is { } p ? $"{(int)p.X}, {(int)p.Y}  |  " : "";
+        _statusText.Text =
+            $"{cursor}{_doc.Width}×{_doc.Height}  |  ズーム {_zoom * 100:0}%  |  " +
+            $"レイヤー: {_doc.ActiveLayer.Name}（{_doc.ActiveIndex + 1}/{_doc.Layers.Count}）" +
+            (_doc.Selection is { } sel ? $"  |  選択: {sel.Width}×{sel.Height}" : "");
+    }
+
+    // ---------- keyboard ----------
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var focused = FocusManager.GetFocusedElement(_root.XamlRoot);
+        if (focused is TextBox or NumberBox or ColorPicker) return;
+
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(CoreVirtualKeyStates.Down);
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(CoreVirtualKeyStates.Down);
+
+        if (ctrl)
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.Z: if (shift) Redo(); else Undo(); e.Handled = true; return;
+                case VirtualKey.Y: Redo(); e.Handled = true; return;
+                case VirtualKey.S: _ = SaveAsync(); e.Handled = true; return;
+                case VirtualKey.O: _ = OpenAsync(); e.Handled = true; return;
+                case VirtualKey.N: _ = NewDocumentAsync(); e.Handled = true; return;
+                case VirtualKey.D: _doc.Selection = null; RefreshCanvas(); e.Handled = true; return;
+            }
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case VirtualKey.V: SelectTool(Tool.Move); break;
+            case VirtualKey.M: SelectTool(Tool.Select); break;
+            case VirtualKey.B: SelectTool(Tool.Brush); break;
+            case VirtualKey.P: SelectTool(Tool.Pencil); break;
+            case VirtualKey.E: SelectTool(Tool.Eraser); break;
+            case VirtualKey.G: SelectTool(Tool.Fill); break;
+            case VirtualKey.I: SelectTool(Tool.Eyedropper); break;
+            case VirtualKey.L: SelectTool(Tool.Line); break;
+            case VirtualKey.U: SelectTool(Tool.Rectangle); break;
+            case VirtualKey.O: SelectTool(Tool.Ellipse); break;
+            case VirtualKey.T: SelectTool(Tool.Text); break;
+            case VirtualKey.H: SelectTool(Tool.Hand); break;
+            case VirtualKey.X: SwapColors(); break;
+            case VirtualKey.D: _fg = Colors.Black; _bg = Colors.White; UpdateColorSwatches(); break;
+            case VirtualKey.Delete: ClearSelection(); break;
+            case VirtualKey.Escape: _doc.Selection = null; RefreshCanvas(); break;
+            default:
+                // [ and ] adjust brush size (VK_OEM_4 / VK_OEM_6).
+                if ((int)e.Key == 219) _brushSize = Math.Max(1, _brushSize - 2);
+                else if ((int)e.Key == 221) _brushSize = Math.Min(200, _brushSize + 2);
+                else return;
+                break;
+        }
+        e.Handled = true;
+    }
+
+    private void Undo()
+    {
+        if (_history.Undo(_doc))
+        {
+            MarkDirty();
+            RefreshAll();
+        }
+    }
+
+    private void Redo()
+    {
+        if (_history.Redo(_doc))
+        {
+            MarkDirty();
+            RefreshAll();
+        }
+    }
+}

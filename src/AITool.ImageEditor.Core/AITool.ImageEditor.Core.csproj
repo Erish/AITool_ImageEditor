@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>AITool.ImageEditor.Core</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Description>Platform-independent image editing core (layers, painting, filters, history, project file) for AITool ImageEditor.</Description>
+  </PropertyGroup>
+
+</Project>
