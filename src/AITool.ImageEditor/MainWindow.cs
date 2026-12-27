@@ -196,7 +196,7 @@ public sealed partial class MainWindow : Window
         file.Items.Add(Item("開く… (Ctrl+O)", () => _ = OpenAsync()));
         file.Items.Add(new MenuFlyoutSeparator());
         file.Items.Add(Item("保存 (Ctrl+S)", () => _ = SaveAsync()));
-        file.Items.Add(Item("プロジェクトとして保存… (.aiep)", () => _ = SaveProjectAsAsync()));
+        file.Items.Add(Item("プロジェクトとして保存… (.aiep / .psd)", () => _ = SaveProjectAsAsync()));
         file.Items.Add(Item("画像として書き出し… (PNG/JPEG/BMP)", () => _ = ExportAsync()));
         file.Items.Add(new MenuFlyoutSeparator());
         file.Items.Add(Item("終了", () => Close()));

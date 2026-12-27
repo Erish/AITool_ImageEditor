@@ -390,7 +390,7 @@ public sealed partial class MainWindow
             SuggestedStartLocation = PickerLocationId.PicturesLibrary,
         };
         foreach (var ext in new[]
-                 { ".aiep", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff" })
+                 { ".aiep", ".psd", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff" })
             picker.FileTypeFilter.Add(ext);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WindowHandle);
 
@@ -400,7 +400,9 @@ public sealed partial class MainWindow
         {
             var doc = file.FileType.Equals(ProjectFile.Extension, StringComparison.OrdinalIgnoreCase)
                 ? await ImageFileIo.OpenProjectAsync(file)
-                : await ImageFileIo.OpenImageAsync(file);
+                : file.FileType.Equals(PsdFile.Extension, StringComparison.OrdinalIgnoreCase)
+                    ? await ImageFileIo.OpenPsdAsync(file)
+                    : await ImageFileIo.OpenImageAsync(file);
             ReplaceDocument(doc, file.Path);
         }
         catch (Exception ex)
@@ -417,6 +419,8 @@ public sealed partial class MainWindow
             var file = await StorageFile.GetFileFromPathAsync(_filePath);
             if (_filePath.EndsWith(ProjectFile.Extension, StringComparison.OrdinalIgnoreCase))
                 await ImageFileIo.SaveProjectAsync(_doc, file);
+            else if (_filePath.EndsWith(PsdFile.Extension, StringComparison.OrdinalIgnoreCase))
+                await ImageFileIo.SavePsdAsync(_doc, file);
             else
                 await ImageFileIo.ExportAsync(_doc, file);
             _dirty = false;
@@ -441,13 +445,18 @@ public sealed partial class MainWindow
         };
         picker.FileTypeChoices.Add("AITool ImageEditor プロジェクト",
             new List<string> { ProjectFile.Extension });
+        picker.FileTypeChoices.Add("Photoshop ドキュメント",
+            new List<string> { PsdFile.Extension });
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WindowHandle);
 
         var file = await picker.PickSaveFileAsync();
         if (file is null) return false;
         try
         {
-            await ImageFileIo.SaveProjectAsync(_doc, file);
+            if (file.FileType.Equals(PsdFile.Extension, StringComparison.OrdinalIgnoreCase))
+                await ImageFileIo.SavePsdAsync(_doc, file);
+            else
+                await ImageFileIo.SaveProjectAsync(_doc, file);
             _filePath = file.Path;
             _dirty = false;
             UpdateTitle();

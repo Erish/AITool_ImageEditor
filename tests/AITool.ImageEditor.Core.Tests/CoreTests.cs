@@ -191,6 +191,44 @@ public class CoreTests
     }
 
     [Fact]
+    public void PsdFile_RoundTripsLayers()
+    {
+        var doc = Document.CreateBlank(16, 12, new Rgba(200, 30, 30, 255));
+        doc.Layers[0].Name = "背景レイヤー";
+        var top = doc.AddLayer("描画レイヤー");
+        top.Opacity = 0.5;
+        top.Blend = BlendMode.Multiply;
+        top.Visible = false;
+        top.OffsetX = 3;
+        top.OffsetY = 2;
+        top.Width = 8;
+        top.Height = 6;
+        top.Pixels = new byte[8 * 6 * 4];
+        top.Fill(new Rgba(10, 20, 200, 128));
+        top.SetPixel(0, 0, new Rgba(1, 2, 3, 4));
+
+        using var stream = new MemoryStream();
+        PsdFile.Save(doc, stream);
+        Assert.True(stream.Length > 100);
+        stream.Position = 0;
+        var loaded = PsdFile.Load(stream);
+
+        Assert.Equal((16, 12), (loaded.Width, loaded.Height));
+        Assert.Equal(2, loaded.Layers.Count);
+        Assert.Equal("背景レイヤー", loaded.Layers[0].Name);
+        Assert.Equal(new Rgba(200, 30, 30, 255), loaded.Layers[0].GetPixel(0, 0));
+
+        var loadedTop = loaded.Layers[1];
+        Assert.Equal("描画レイヤー", loadedTop.Name);
+        Assert.Equal(0.5, loadedTop.Opacity, precision: 2);
+        Assert.Equal(BlendMode.Multiply, loadedTop.Blend);
+        Assert.False(loadedTop.Visible);
+        Assert.Equal((3, 2), (loadedTop.OffsetX, loadedTop.OffsetY));
+        Assert.Equal((8, 6), (loadedTop.Width, loadedTop.Height));
+        Assert.Equal(top.Pixels, loadedTop.Pixels);
+    }
+
+    [Fact]
     public void StampMask_PaintsColorThroughAlpha()
     {
         var doc = Document.CreateBlank(4, 4, Rgba.Transparent);

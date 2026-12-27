@@ -76,4 +76,18 @@ internal static class ImageFileIo
         using var stream = await file.OpenStreamForReadAsync();
         return ProjectFile.Load(stream);
     }
+
+    public static async Task<Document> OpenPsdAsync(StorageFile file)
+    {
+        using var stream = await file.OpenStreamForReadAsync();
+        return PsdFile.Load(stream);
+    }
+
+    public static async Task SavePsdAsync(Document doc, StorageFile file)
+    {
+        using var stream = await file.OpenStreamForWriteAsync();
+        stream.SetLength(0);
+        PsdFile.Save(doc, stream);
+        await stream.FlushAsync();
+    }
 }
