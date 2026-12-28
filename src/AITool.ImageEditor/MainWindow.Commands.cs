@@ -380,7 +380,7 @@ public sealed partial class MainWindow
             _filePath = filePath;
             _dirty = false;
             _history.Clear();
-            _bitmap = null;
+            ClearGpuCache();
             RefreshAll();
             RefreshTabStrip();
             FitZoom();
@@ -390,7 +390,7 @@ public sealed partial class MainWindow
         var tab = new EditorTab(doc, filePath);
         _tabs.Add(tab);
         _activeTab = tab;
-        _bitmap = null;
+        ClearGpuCache();
         RefreshAll();
         RefreshTabStrip();
         FitZoom();

@@ -196,7 +196,12 @@ public sealed partial class MainWindow : Window
         Grid.SetColumn(toolbar, 0);
         main.Children.Add(toolbar);
 
-        _canvasImage = new Image { Stretch = Stretch.Fill, IsHitTestVisible = false };
+        _canvasImage = new Image
+        {
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
         _overlay = new Canvas { IsHitTestVisible = false };
         _overlay.Children.Add(_selectionRect);
         _overlay.Children.Add(_brushCursor);
@@ -206,6 +211,7 @@ public sealed partial class MainWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        _canvasHost.Children.Add(BuildGpuCanvas());
         _canvasHost.Children.Add(_canvasImage);
         _canvasHost.Children.Add(_overlay);
         _canvasHost.PointerPressed += OnCanvasPointerPressed;
@@ -428,7 +434,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _activeTab = tab;
-        _bitmap = null;
+        ClearGpuCache();
         ClearPreview();
         RefreshAll();
         RefreshTabStrip();
@@ -458,14 +464,14 @@ public sealed partial class MainWindow : Window
             };
             _tabs.Add(blank);
             _activeTab = blank;
-            _bitmap = null;
+            ClearGpuCache();
             RefreshAll();
             FitZoom();
         }
         else
         {
             _activeTab = _tabs[Math.Min(index, _tabs.Count - 1)];
-            _bitmap = null;
+            ClearGpuCache();
             RefreshAll();
         }
         RefreshTabStrip();
@@ -893,17 +899,11 @@ public sealed partial class MainWindow : Window
         _layersPanel = new StackPanel { Spacing = 2 };
         panel.Children.Add(_layersPanel);
 
-        var layerButtons = new StackPanel { Spacing = 6 };
-        var layerRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        layerRow1.Children.Add(SmallButton("新規", AddLayer, accent: true));
-        layerRow1.Children.Add(SmallButton("複製", () => Execute(() => _doc.DuplicateActiveLayer())));
-        layerRow1.Children.Add(SmallButton("削除", DeleteLayer));
-        layerRow1.Children.Add(SmallButton("結合", () => Execute(() => _doc.MergeDown())));
-        var layerRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        layerRow2.Children.Add(SmallButton("↑ 上へ", () => Execute(() => _doc.MoveActiveLayer(1))));
-        layerRow2.Children.Add(SmallButton("↓ 下へ", () => Execute(() => _doc.MoveActiveLayer(-1))));
-        layerButtons.Children.Add(layerRow1);
-        layerButtons.Children.Add(layerRow2);
+        var layerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        layerButtons.Children.Add(SmallButton("新規", AddLayer, accent: true));
+        layerButtons.Children.Add(SmallButton("複製", () => Execute(() => _doc.DuplicateActiveLayer())));
+        layerButtons.Children.Add(SmallButton("削除", DeleteLayer));
+        layerButtons.Children.Add(SmallButton("結合", () => Execute(() => _doc.MergeDown())));
         panel.Children.Add(layerButtons);
         outer.Children.Add(Card(panel, new Thickness(0)));
 
@@ -1124,6 +1124,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshAll(bool refreshLayers = true)
     {
+        _gpuUploadAll = true;
         RefreshCanvas();
         if (refreshLayers) RefreshLayers();
         UpdateStatus(null);
@@ -1131,25 +1132,34 @@ public sealed partial class MainWindow : Window
 
     private void RefreshCanvas()
     {
-        var pixels = _doc.Composite(checkerboard: true);
-        if (_bitmap is null || _bitmap.PixelWidth != _doc.Width || _bitmap.PixelHeight != _doc.Height)
-        {
-            _bitmap = new WriteableBitmap(_doc.Width, _doc.Height);
-            _canvasImage.Source = _bitmap;
-        }
-        using (var stream = _bitmap.PixelBuffer.AsStream())
-        {
-            stream.Position = 0;
-            stream.Write(pixels, 0, pixels.Length);
-        }
-        _bitmap.Invalidate();
-
         var displayWidth = _doc.Width * _zoom;
         var displayHeight = _doc.Height * _zoom;
         _canvasHost.Width = displayWidth;
         _canvasHost.Height = displayHeight;
         _canvasImage.Width = displayWidth;
         _canvasImage.Height = displayHeight;
+
+        if (!_gpuFailed && _gpuCanvas is not null)
+        {
+            _gpuCanvas.Width = displayWidth;
+            _gpuCanvas.Height = displayHeight;
+            _gpuCanvas.Invalidate();
+        }
+        else
+        {
+            var pixels = _doc.Composite(checkerboard: true);
+            if (_bitmap is null || _bitmap.PixelWidth != _doc.Width || _bitmap.PixelHeight != _doc.Height)
+            {
+                _bitmap = new WriteableBitmap(_doc.Width, _doc.Height);
+                _canvasImage.Source = _bitmap;
+            }
+            using (var stream = _bitmap.PixelBuffer.AsStream())
+            {
+                stream.Position = 0;
+                stream.Write(pixels, 0, pixels.Length);
+            }
+            _bitmap.Invalidate();
+        }
         _overlay.Width = displayWidth;
         _overlay.Height = displayHeight;
         UpdateSelectionOverlay();

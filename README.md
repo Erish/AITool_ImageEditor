@@ -4,6 +4,8 @@ Photoshopライクなレイヤー対応画像編集アプリ（Windows / WinUI 3
 
 ## 機能
 
+- **GPU描画**: Win2D（Direct2D）でレイヤー合成・描画モード・チェッカーボードをGPU描画。
+  ブラシ中はアクティブレイヤーのみ再アップロード。GPU描画に失敗した場合はCPU描画に自動フォールバック
 - **UI**: ui-ux-pro-max のデザインシステム（`design-system/`）に基づく Fluent デザイン。
   Mica 背景＋カスタムタイトルバー（メニューを統合）、Windows のライト/ダーク設定にライブ追従、
   カード型パネル、ベクターアイコン付きツール、CLIP STUDIO PAINT風カラーホイール
