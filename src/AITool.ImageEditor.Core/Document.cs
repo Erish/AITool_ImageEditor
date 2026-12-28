@@ -181,6 +181,23 @@ public sealed class Document
         return true;
     }
 
+    /// <summary>
+    /// Moves a layer to a new index (0 = bottom), keeping the active layer
+    /// pointing at the same layer. Returns false when nothing changed.
+    /// </summary>
+    public bool MoveLayer(int fromIndex, int toIndex)
+    {
+        if (fromIndex < 0 || fromIndex >= Layers.Count) return false;
+        toIndex = Math.Clamp(toIndex, 0, Layers.Count - 1);
+        if (fromIndex == toIndex) return false;
+        var active = ActiveLayer;
+        var layer = Layers[fromIndex];
+        Layers.RemoveAt(fromIndex);
+        Layers.Insert(toIndex, layer);
+        ActiveIndex = Layers.IndexOf(active);
+        return true;
+    }
+
     /// <summary>Merges the active layer into the one below it.</summary>
     public bool MergeDown()
     {

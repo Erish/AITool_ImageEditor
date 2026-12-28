@@ -113,6 +113,15 @@ public sealed partial class MainWindow : Window
     private TextBlock _statusText = null!;
     private TextBlock _zoomText = null!;
     private StackPanel _layersPanel = null!;
+    private readonly List<Border> _layerRows = new();
+    private Border? _dragRow;
+    private Border? _dropIndicatorRow;
+    private int _dragLayerIndex;
+    private int _dragDisplayIndex;
+    private double _dragStartY;
+    private double _dragRowHeight = 46;
+    private bool _layerDragging;
+    private DateTime _lastLayerDragEnd = DateTime.MinValue;
     private Slider _layerOpacitySlider = null!;
     private ComboBox _blendBox = null!;
     private Border _fgSwatch = null!;
@@ -1178,6 +1187,7 @@ public sealed partial class MainWindow : Window
         try
         {
             _layersPanel.Children.Clear();
+            _layerRows.Clear();
             for (var i = _doc.Layers.Count - 1; i >= 0; i--)
             {
                 var index = i;
@@ -1237,26 +1247,27 @@ public sealed partial class MainWindow : Window
                 Grid.SetColumn(opacity, 3);
                 row.Children.Add(opacity);
 
-                var isActive = i == _doc.ActiveIndex;
                 var border = new Border
                 {
                     Child = row,
                     CornerRadius = new CornerRadius(6),
-                    BorderThickness = new Thickness(isActive ? 2 : 1),
-                    BorderBrush = isActive ? Theme.Accent(_root) : Theme.Stroke(_root),
-                    Background = isActive ? Theme.Layer(_root) : Theme.Card(_root),
+                    Tag = index,
                 };
-                border.PointerPressed += (_, _) =>
-                {
-                    _doc.ActiveIndex = index;
-                    RefreshLayers();
-                    UpdateStatus(null);
-                };
+                ApplyLayerRowStyle(border);
+                ToolTipService.SetToolTip(border, "ドラッグで順番変更 / ダブルクリックで名前変更");
+                var captured = border;
+                border.PointerPressed += (_, e) => OnLayerRowPressed(captured, index, e);
+                border.PointerMoved += (_, e) => OnLayerRowMoved(captured, e);
+                border.PointerReleased += (_, e) => OnLayerRowReleased(captured, e);
+                border.PointerCaptureLost += (_, _) => OnLayerRowCaptureLost(captured);
                 border.DoubleTapped += (_, _) =>
                 {
+                    if (DateTime.UtcNow - _lastLayerDragEnd < TimeSpan.FromMilliseconds(400))
+                        return;
                     _doc.ActiveIndex = index;
                     _ = RenameLayerAsync();
                 };
+                _layerRows.Add(border);
                 _layersPanel.Children.Add(border);
             }
 
@@ -1266,6 +1277,109 @@ public sealed partial class MainWindow : Window
         finally
         {
             _refreshingLayers = false;
+        }
+    }
+
+    private void ApplyLayerRowStyle(Border border)
+    {
+        var isActive = border.Tag is int index && index == _doc.ActiveIndex;
+        border.BorderThickness = new Thickness(isActive ? 2 : 1);
+        border.BorderBrush = isActive ? Theme.Accent(_root) : Theme.Stroke(_root);
+        border.Background = isActive ? Theme.Layer(_root) : Theme.Card(_root);
+    }
+
+    private void OnLayerRowPressed(Border border, int index, PointerRoutedEventArgs e)
+    {
+        // Let the visibility checkbox handle its own presses.
+        for (var source = e.OriginalSource as DependencyObject;
+             source is not null;
+             source = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(source))
+        {
+            if (source is CheckBox) return;
+            if (source == border) break;
+        }
+
+        _doc.ActiveIndex = index;
+        foreach (var row in _layerRows) ApplyLayerRowStyle(row);
+        _refreshingLayers = true;
+        _blendBox.SelectedIndex = (int)_doc.ActiveLayer.Blend;
+        _layerOpacitySlider.Value = _doc.ActiveLayer.Opacity * 100;
+        _refreshingLayers = false;
+        UpdateStatus(null);
+
+        _dragRow = border;
+        _dragLayerIndex = index;
+        _dragDisplayIndex = _layerRows.IndexOf(border);
+        _dragStartY = e.GetCurrentPoint(_layersPanel).Position.Y;
+        _dragRowHeight = border.ActualHeight > 0 ? border.ActualHeight : 46;
+        _layerDragging = false;
+        border.CapturePointer(e.Pointer);
+    }
+
+    private int LayerDropDisplayIndex(double deltaY)
+    {
+        var steps = (int)Math.Round(deltaY / (_dragRowHeight + 2));
+        return Math.Clamp(_dragDisplayIndex + steps, 0, _layerRows.Count - 1);
+    }
+
+    private void OnLayerRowMoved(Border border, PointerRoutedEventArgs e)
+    {
+        if (_dragRow != border) return;
+        var deltaY = e.GetCurrentPoint(_layersPanel).Position.Y - _dragStartY;
+        if (!_layerDragging && Math.Abs(deltaY) < 6) return;
+        _layerDragging = true;
+
+        border.Opacity = 0.85;
+        Canvas.SetZIndex(border, 1);
+        border.RenderTransform = new TranslateTransform { Y = deltaY };
+
+        var target = LayerDropDisplayIndex(deltaY);
+        if (_dropIndicatorRow is not null && _dropIndicatorRow != _layerRows[target])
+            ApplyLayerRowStyle(_dropIndicatorRow);
+        _dropIndicatorRow = null;
+        if (target != _dragDisplayIndex)
+        {
+            var indicator = _layerRows[target];
+            indicator.BorderBrush = Theme.Accent(_root);
+            indicator.BorderThickness = target < _dragDisplayIndex
+                ? new Thickness(1, 3, 1, 1)
+                : new Thickness(1, 1, 1, 3);
+            _dropIndicatorRow = indicator;
+        }
+        e.Handled = true;
+    }
+
+    private void OnLayerRowReleased(Border border, PointerRoutedEventArgs e)
+    {
+        if (_dragRow != border) return;
+        var deltaY = e.GetCurrentPoint(_layersPanel).Position.Y - _dragStartY;
+        var wasDragging = _layerDragging;
+        var targetDisplay = LayerDropDisplayIndex(deltaY);
+        var fromIndex = _dragLayerIndex;
+        _dragRow = null;
+        _layerDragging = false;
+        _dropIndicatorRow = null;
+        border.ReleasePointerCapture(e.Pointer);
+
+        if (!wasDragging) return;
+        _lastLayerDragEnd = DateTime.UtcNow;
+        var toIndex = _doc.Layers.Count - 1 - targetDisplay;
+        if (toIndex != fromIndex)
+            Execute(() => _doc.MoveLayer(fromIndex, toIndex));
+        else
+            RefreshLayers();
+        e.Handled = true;
+    }
+
+    private void OnLayerRowCaptureLost(Border border)
+    {
+        if (_dragRow != border) return;
+        _dragRow = null;
+        if (_layerDragging)
+        {
+            _layerDragging = false;
+            _dropIndicatorRow = null;
+            RefreshLayers();
         }
     }
 

@@ -191,6 +191,27 @@ public class CoreTests
     }
 
     [Fact]
+    public void MoveLayer_ReordersAndKeepsActiveLayer()
+    {
+        var doc = Document.CreateBlank(4, 4, Rgba.White);
+        doc.Layers[0].Name = "A";
+        doc.AddLayer("B");
+        doc.AddLayer("C");
+        doc.ActiveIndex = 0; // A active
+
+        Assert.True(doc.MoveLayer(0, 2));
+        Assert.Equal(new[] { "B", "C", "A" }, doc.Layers.Select(l => l.Name));
+        Assert.Equal("A", doc.ActiveLayer.Name);
+
+        Assert.True(doc.MoveLayer(2, 0));
+        Assert.Equal(new[] { "A", "B", "C" }, doc.Layers.Select(l => l.Name));
+        Assert.Equal("A", doc.ActiveLayer.Name);
+
+        Assert.False(doc.MoveLayer(1, 1));
+        Assert.False(doc.MoveLayer(9, 0));
+    }
+
+    [Fact]
     public void PsdFile_RoundTripsLayers()
     {
         var doc = Document.CreateBlank(16, 12, new Rgba(200, 30, 30, 255));
